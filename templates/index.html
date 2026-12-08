@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Assistant Chat</title>
+    <!-- Link the stylesheet served from Flask's static folder -->
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <!-- Main two-column shell with the Chats sidebar on the left and active chat on the right -->
+    <div id="app-shell" class="app-shell" data-active-conversation-id="{{ active_conversation.id }}">
+        <!-- Left sidebar with Chats tab, New chat button, and conversation list -->
+        <aside class="sidebar">
+            <div class="sidebar-tabs">
+                <button type="button" class="sidebar-tab active">Chats</button>
+            </div>
+
+            <div class="sidebar-actions">
+                <button type="button" id="new-chat-button" class="new-chat-button">+ New chat</button>
+            </div>
+
+            <ul id="conversation-list" class="conversation-list">
+                {% for conv in conversations %}
+                    <li
+                        class="conversation-item {{ 'active' if conv.id == active_conversation.id else '' }}"
+                        data-conversation-id="{{ conv.id }}"
+                    >
+                        <button type="button" class="conversation-select" title="{{ conv.title }}">{{ conv.title }}</button>
+                        <button
+                            type="button"
+                            class="conversation-delete"
+                            title="Delete conversation"
+                            aria-label="Delete conversation"
+                        >&times;</button>
+                    </li>
+                {% endfor %}
+            </ul>
+        </aside>
+
+        <!-- Right chat panel holding header, messages, and input bar -->
+        <div class="chat-container">
+            <!-- Top header bar with title and Logout link -->
+            <header class="chat-header">
+                <h1>AI Assistant</h1>
+                <div class="header-actions">
+                    <a href="{{ url_for('logout') }}" class="logout-link">Logout</a>
+                </div>
+            </header>
+
+            <!-- Scrollable message area displaying saved messages or a welcome prompt -->
+            <main id="chat-messages" class="chat-messages" aria-live="polite">
+                {% if messages %}
+                    {% for msg in messages %}
+                        <div class="message {{ 'user-message' if msg.role == 'user' else 'ai-message' }}">{{ msg.content }}</div>
+                    {% endfor %}
+                {% else %}
+                    <div class="message ai-message">Hello! Ask me a question or tell me what you're working on.</div>
+                {% endif %}
+            </main>
+
+            <!-- Form with a multi-line text box and Send button (Enter sends, Shift+Enter adds a newline) -->
+            <form id="chat-form" class="chat-input-area">
+                <textarea
+                    id="message-input"
+                    rows="1"
+                    placeholder="Type your message... (Shift+Enter for new line)"
+                    required
+                ></textarea>
+                <button type="submit" id="send-button">Send</button>
+            </form>
+        </div>
+    </div>
+
+    <!-- Load marked.js for Markdown parsing and DOMPurify for HTML sanitization from jsDelivr CDN -->
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/dompurify/dist/purify.min.js"></script>
+
+    <!-- Link the frontend JavaScript served from Flask's static folder -->
+    <script src="{{ url_for('static', filename='script.js') }}"></script>
+</body>
+</html>
