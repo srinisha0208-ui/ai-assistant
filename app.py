@@ -27,7 +27,6 @@ from flask_login import (
 from flask_sqlalchemy import SQLAlchemy
 from google import genai
 from google.genai import types
-from sqlalchemy import inspect, text
 from werkzeug.security import check_password_hash, generate_password_hash
 
 # Model used for all chat requests (easy to swap in one place)
@@ -66,6 +65,15 @@ app = Flask(__name__)
 app.secret_key = secret_key
 app.config["SQLALCHEMY_DATABASE_URI"] = database_url
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+
+# Keep database connections healthy (Neon sleeps when idle)
+app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {"pool_pre_ping": True, "pool_recycle": 300}
+
+# Safer login cookies (the secure flag turns on only when APP_ENV=production)
+IS_PRODUCTION = os.getenv("APP_ENV") == "production"
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = IS_PRODUCTION
 
 # Initialize the SQLAlchemy database extension
 db = SQLAlchemy(app)
@@ -162,15 +170,8 @@ class Message(BaseModel):
     )
 
 
-# Safely recreate the messages table in development if migrating from the pre-conversation schema,
-# then create any missing tables on startup
+# Create any missing tables on startup
 with app.app_context():
-    inspector = inspect(db.engine)
-    if "messages" in inspector.get_table_names():
-        existing_columns = {col["name"] for col in inspector.get_columns("messages")}
-        if "conversation_id" not in existing_columns:
-            db.session.execute(text("DROP TABLE messages CASCADE"))
-            db.session.commit()
     db.create_all()
 
 # Simple email format validation pattern
@@ -499,5 +500,5 @@ def chat():
 
 
 if __name__ == "__main__":
-    # Run the Flask development server
-    app.run(debug=True)
+    # Debug mode only on your own computer, never online
+    app.run(debug=not IS_PRODUCTION)
