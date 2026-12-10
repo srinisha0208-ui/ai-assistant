@@ -1,5 +1,8 @@
 """Flask backend for a simple Gemini-powered chat website."""
-
+import secrets
+from authlib.integrations.flask_client import OAuth
+from werkzeug.middleware.proxy_fix import ProxyFix
+from sqlalchemy.engine import make_url
 from datetime import datetime, timezone
 import os
 import re
@@ -62,6 +65,8 @@ if not secret_key:
 
 # Initialize the Flask web application and configure PostgreSQL with Flask-SQLAlchemy
 app = Flask(__name__)
+# Render terminates HTTPS in front of the app; this makes url_for build https:// links
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 app.secret_key = secret_key
 app.config["SQLALCHEMY_DATABASE_URI"] = database_url
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
@@ -84,7 +89,15 @@ login_manager.init_app(app)
 login_manager.login_view = "login"
 login_manager.login_message = "Please log in to continue."
 login_manager.login_message_category = "error"
-
+# Configure Google sign-in (OpenID Connect) with Authlib
+oauth = OAuth(app)
+google = oauth.register(
+    name="google",
+    client_id=os.getenv("GOOGLE_CLIENT_ID"),
+    client_secret=os.getenv("GOOGLE_CLIENT_SECRET"),
+    server_metadata_url="https://accounts.google.com/.well-known/openid-configuration",
+    client_kwargs={"scope": "openid email profile"},
+)
 
 class BaseModel(db.Model):
     """Abstract base model adding static __init__ typing for SQLAlchemy keyword arguments."""
@@ -273,7 +286,50 @@ def logout():
     flash("You have been logged out.", "success")
     return redirect(url_for("login"))
 
+@app.route("/auth/google")
+def google_login():
+    """Send the user to Google's sign-in page."""
+    if current_user.is_authenticated:
+        return redirect(url_for("index"))
 
+    if not os.getenv("GOOGLE_CLIENT_ID") or not os.getenv("GOOGLE_CLIENT_SECRET"):
+        flash("Google sign-in is not configured.", "error")
+        return redirect(url_for("login"))
+
+    redirect_uri = url_for("google_callback", _external=True)
+    return google.authorize_redirect(redirect_uri)
+
+
+@app.route("/auth/google/callback")
+def google_callback():
+    """Google sends the user back here with a signed proof of who they are."""
+    try:
+        token = google.authorize_access_token()  # verifies the response with Google
+    except Exception:
+        flash("Google sign-in failed or was cancelled. Please try again.", "error")
+        return redirect(url_for("login"))
+
+    info = token.get("userinfo") or {}
+    email = (info.get("email") or "").strip().lower()
+
+    # Only accept emails that Google has verified
+    if not email or not info.get("email_verified"):
+        flash("Your Google email could not be verified.", "error")
+        return redirect(url_for("login"))
+
+    # Find the user, or create an account on first Google sign-in
+    user = User.query.filter_by(email=email).first()
+    if user is None:
+        user = User(
+            email=email,
+            # Google users never type a password, so store a random unusable one
+            password_hash=generate_password_hash(secrets.token_urlsafe(32)),
+        )
+        db.session.add(user)
+        db.session.commit()
+
+    login_user(user)
+    return redirect(url_for("index"))
 
 
 @app.route("/")
