@@ -1,24 +1,31 @@
 # AI Assistant
 
-A ChatGPT-style web app where users register, log in, and chat with an AI assistant. Each user has private conversations that are saved in a database.
+A AI Powered chatbot web application where users can register, log in, and chat with an AI assistant powered by Google Gemini. Users can manage multiple private conversations, which are securely stored in a PostgreSQL database.
 
+**Live Application:** https://sri-nisha.onrender.com
 ## Features
 
 - User registration and login with hashed passwords
-- Session-based authentication (Flask-Login)
+- Google Sign-In authentication
+- Session-based authentication using Flask-Login
 - Multiple conversations per user, with a sidebar to switch and delete chats
-- AI replies streamed word by word (Google Gemini API)
+- AI replies streamed word by word using the Google Gemini API
 - Markdown and code-block rendering, sanitized with DOMPurify
 - Per-user data isolation: every query is filtered by the logged-in user
+- Persistent conversation and message history
+- Cloud deployment using Render
 
-## Tech stack
+## Tech Stack
 
 - **Backend:** Python, Flask, Flask-Login, Flask-SQLAlchemy
-- **Database:** PostgreSQL
+- **Database:** PostgreSQL (hosted on Supabase)
 - **AI:** Google Gemini API (google-genai)
+- **Authentication:** Flask-Login, Google OAuth
 - **Frontend:** HTML, CSS, JavaScript, marked.js, DOMPurify
+- **Version Control:** Git and GitHub
+- **Deployment:** Render
 
-## Database design
+## Database Design
 
 - `users`: id, email, password_hash, created_at, updated_at
 - `conversations`: id, user_id, title, created_at, updated_at
@@ -26,46 +33,72 @@ A ChatGPT-style web app where users register, log in, and chat with an AI assist
 
 One user has many conversations, and one conversation has many messages.
 
-## How to run locally
+## How to Run Locally
 
-1. Clone the repository
-   ```
+1. Clone the repository:
+
+   ```bash
    git clone https://github.com/srinisha0208-ui/ai-assistant.git
    cd ai-assistant
    ```
-2. Create and activate a virtual environment
-   ```
+
+2. Create and activate a virtual environment:
+
+   ```bash
    python -m venv venv
    venv\Scripts\activate
    ```
-3. Install the packages
-   ```
+
+3. Install the packages:
+
+   ```bash
    pip install -r requirements.txt
    ```
-4. Create a PostgreSQL database named `ai_assistant`.
-5. Copy `.env.example` to `.env` and fill in your values:
-   - `GEMINI_API_KEY`: a free key from Google AI Studio
-   - `DATABASE_URL`: your PostgreSQL connection string
-   - `SECRET_KEY`: a random string (generate one with `python -c "import secrets; print(secrets.token_hex(32))"`)
-6. Run the app
-   ```
+
+4. Configure your environment variables by copying `.env.example` to `.env` and filling in the required values:
+
+   - `GEMINI_API_KEY`: Google Gemini API key
+   - `DATABASE_URL`: PostgreSQL connection string
+   - `SECRET_KEY`: A secure random string
+   - Google OAuth credentials: Configure the credentials required by your Google Sign-In implementation.
+
+5. Run the application:
+
+   ```bash
    python app.py
    ```
-7. Open http://127.0.0.1:5000
 
-## Security notes
+6. Open your browser:
 
-- Passwords are stored as hashes, never as plain text
-- Secrets are kept in `.env`, which is not uploaded to GitHub
-- AI output is sanitized before it is shown in the browser
-- Every conversation is checked against its owner before it can be opened
+   http://127.0.0.1:5000
 
-## Planned improvements
+## Deployment
 
-- Forgot-password with email
+The application is deployed on **Render**, with **Supabase PostgreSQL** used for cloud database hosting.
+
+Live URL: https://sri-nisha.onrender.com
+
+## Security Notes
+
+- Passwords are stored as hashes, never as plain text.
+- Application secrets and API keys are stored in environment variables and are not uploaded to GitHub.
+- AI-generated output is sanitized before being displayed in the browser.
+- Every conversation is checked against its owner before it can be accessed.
+- Google Sign-In uses OAuth authentication.
+
+## Planned Improvements
+
+- Forgot-password functionality with email
 - Rate limiting and CSRF protection
-- Deployment with HTTPS
+- Additional security enhancements
 
 ## Author
 
-[SRI NISHA V N] - B.Tech AI & Data Science
+**Sri Nisha V N**
+
+B.Tech – Artificial Intelligence and Data Science
+
+Panimalar Engineering College
+
+- GitHub: https://github.com/srinisha0208-ui
+- LinkedIn: https://www.linkedin.com/in/srinisha-v-n-90ab44407
