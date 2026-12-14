@@ -1,12 +1,14 @@
-"""Flask backend for a simple Gemini-powered chat website."""
-import secrets
-from authlib.integrations.flask_client import OAuth
-from werkzeug.middleware.proxy_fix import ProxyFix
-from sqlalchemy.engine import make_url
-from datetime import datetime, timezone
+
+"""Flask backend for a Gemini-powered team chat application."""
+
 import os
 import re
+import secrets
+from datetime import datetime, timezone
+from functools import wraps
 from typing import TYPE_CHECKING, Any
+
+from authlib.integrations.flask_client import OAuth
 from dotenv import load_dotenv
 from flask import (
     Flask,
@@ -17,6 +19,7 @@ from flask import (
     redirect,
     render_template,
     request,
+    session,
     url_for,
 )
 from flask_login import (
@@ -30,531 +33,1970 @@ from flask_login import (
 from flask_sqlalchemy import SQLAlchemy
 from google import genai
 from google.genai import types
+from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 
-# Model used for all chat requests (easy to swap in one place)
+
+# --------------------------------------------------
+# CONFIGURATION
+# --------------------------------------------------
+
 MODEL_NAME = "gemini-3.5-flash-lite"
 
-# System instruction that guides the assistant's tone and behavior
 SYSTEM_INSTRUCTION = (
     "You are a helpful assistant that helps users solve problems "
     "and answer questions clearly."
 )
 
-# Load environment variables (including GEMINI_API_KEY and DATABASE_URL) from the .env file
-load_dotenv()
+# Render supplies production environment variables.
+if os.getenv("APP_ENV") != "production":
+    load_dotenv(".env", override=False)
 
-# Read the API key from the environment and initialize the GenAI client if available
 api_key = os.getenv("GEMINI_API_KEY")
 client = genai.Client(api_key=api_key) if api_key else None
 
-# Read the PostgreSQL connection string from the environment
 database_url = os.getenv("DATABASE_URL")
+
 if not database_url:
-    raise RuntimeError("DATABASE_URL is not set in the .env file.")
-# Normalize the URL scheme so SQLAlchemy 2.1+ explicitly uses the installed psycopg2 driver
+    raise RuntimeError("DATABASE_URL is not set in .env.local.")
+
 if database_url.startswith("postgres://"):
-    database_url = database_url.replace("postgres://", "postgresql+psycopg2://", 1)
+    database_url = database_url.replace(
+        "postgres://",
+        "postgresql+psycopg2://",
+        1
+    )
 elif database_url.startswith("postgresql://"):
-    database_url = database_url.replace("postgresql://", "postgresql+psycopg2://", 1)
+    database_url = database_url.replace(
+        "postgresql://",
+        "postgresql+psycopg2://",
+        1
+    )
 
-# Read the Flask secret key from the environment (required for session cookies)
 secret_key = os.getenv("SECRET_KEY")
-if not secret_key:
-    raise RuntimeError("SECRET_KEY is not set in the .env file.")
 
-# Initialize the Flask web application and configure PostgreSQL with Flask-SQLAlchemy
+if not secret_key:
+    raise RuntimeError("SECRET_KEY is not set in .env.local.")
+
 app = Flask(__name__)
-# Render terminates HTTPS in front of the app; this makes url_for build https:// links
-app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+
+app.wsgi_app = ProxyFix(
+    app.wsgi_app,
+    x_for=1,
+    x_proto=1,
+    x_host=1
+)
+
 app.secret_key = secret_key
+
 app.config["SQLALCHEMY_DATABASE_URI"] = database_url
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 
-# Keep database connections healthy (Neon sleeps when idle)
-app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {"pool_pre_ping": True, "pool_recycle": 300}
+app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {
+    "pool_pre_ping": True,
+    "pool_recycle": 300,
+}
 
-# Safer login cookies (the secure flag turns on only when APP_ENV=production)
 IS_PRODUCTION = os.getenv("APP_ENV") == "production"
+
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_SECURE"] = IS_PRODUCTION
 
-# Initialize the SQLAlchemy database extension
 db = SQLAlchemy(app)
 
-# Configure Flask-Login for session-based user authentication
 login_manager = LoginManager()
 login_manager.init_app(app)
 login_manager.login_view = "login"
 login_manager.login_message = "Please log in to continue."
 login_manager.login_message_category = "error"
-# Configure Google sign-in (OpenID Connect) with Authlib
+
+
+# --------------------------------------------------
+# GOOGLE SIGN-IN
+# --------------------------------------------------
+
 oauth = OAuth(app)
+
 google = oauth.register(
     name="google",
     client_id=os.getenv("GOOGLE_CLIENT_ID"),
     client_secret=os.getenv("GOOGLE_CLIENT_SECRET"),
-    server_metadata_url="https://accounts.google.com/.well-known/openid-configuration",
-    client_kwargs={"scope": "openid email profile"},
+    server_metadata_url=(
+        "https://accounts.google.com/.well-known/openid-configuration"
+    ),
+    client_kwargs={
+        "scope": "openid email profile"
+    },
 )
 
+
+# --------------------------------------------------
+# DATABASE MODELS
+# --------------------------------------------------
+
 class BaseModel(db.Model):
-    """Abstract base model adding static __init__ typing for SQLAlchemy keyword arguments."""
+    """Abstract base model."""
 
     __abstract__ = True
 
     if TYPE_CHECKING:
-
-        def __init__(self, **kwargs: Any) -> None: ...
+        def __init__(self, **kwargs: Any) -> None:
+            ...
 
 
 class User(UserMixin, BaseModel):
-    """Database model representing an application user."""
+    """Application user."""
 
     __tablename__ = "users"
 
     id = db.Column(db.Integer, primary_key=True)
-    email = db.Column(db.String(255), unique=True, nullable=False)
-    password_hash = db.Column(db.String(255), nullable=False)
+
+    username = db.Column(
+        db.String(80),
+        nullable=False
+    )
+
+    email = db.Column(
+        db.String(255),
+        unique=True,
+        nullable=False
+    )
+
+    password_hash = db.Column(
+        db.String(255),
+        nullable=False
+    )
+
+    status = db.Column(
+        db.String(20),
+        nullable=False,
+        default="pending"
+    )
+
+    is_superadmin = db.Column(
+        db.Boolean,
+        nullable=False,
+        default=False
+    )
+
     created_at = db.Column(
         db.DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
-        nullable=False,
+        nullable=False
     )
+
     updated_at = db.Column(
         db.DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
         onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False
+    )
+
+
+class Team(BaseModel):
+    """Application team."""
+
+    __tablename__ = "teams"
+
+    id = db.Column(db.Integer, primary_key=True)
+
+    name = db.Column(
+        db.String(100),
+        unique=True,
+        nullable=False
+    )
+
+    is_active = db.Column(
+        db.Boolean,
         nullable=False,
+        default=True
+    )
+
+    created_at = db.Column(
+        db.DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False
+    )
+
+    updated_at = db.Column(
+        db.DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False
+    )
+
+
+class Membership(BaseModel):
+    """Connects users to teams."""
+
+    __tablename__ = "memberships"
+
+    __table_args__ = (
+        db.UniqueConstraint(
+            "user_id",
+            "team_id",
+            name="uq_membership"
+        ),
+        db.CheckConstraint(
+            "role IN ('member', 'admin')",
+            name="ck_membership_role"
+        ),
+        db.CheckConstraint(
+            "status IN ('active', 'removed')",
+            name="ck_membership_status"
+        ),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id"),
+        nullable=False
+    )
+
+    team_id = db.Column(
+        db.Integer,
+        db.ForeignKey("teams.id"),
+        nullable=False
+    )
+
+    role = db.Column(
+        db.String(20),
+        nullable=False,
+        default="member"
+    )
+
+    status = db.Column(
+        db.String(20),
+        nullable=False,
+        default="active"
+    )
+
+    approved_by = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id")
+    )
+
+    approved_at = db.Column(
+        db.DateTime(timezone=True)
+    )
+
+    created_at = db.Column(
+        db.DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False
+    )
+
+    updated_at = db.Column(
+        db.DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False
     )
 
 
 class Conversation(BaseModel):
-    """Database model representing a named chat conversation owned by a user."""
+    """A shared conversation belonging to a team."""
 
     __tablename__ = "conversations"
 
     id = db.Column(db.Integer, primary_key=True)
+
     user_id = db.Column(
-        db.Integer, db.ForeignKey("users.id"), nullable=False, index=True
+        db.Integer,
+        db.ForeignKey("users.id"),
+        nullable=False,
+        index=True
     )
-    title = db.Column(db.String(255), nullable=False, default="New chat")
+
+    team_id = db.Column(
+        db.Integer,
+        db.ForeignKey("teams.id"),
+        nullable=False,
+        index=True
+    )
+
+    title = db.Column(
+        db.String(255),
+        nullable=False,
+        default="New chat"
+    )
+
     created_at = db.Column(
         db.DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
-        nullable=False,
+        nullable=False
     )
+
     updated_at = db.Column(
         db.DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
         onupdate=lambda: datetime.now(timezone.utc),
-        nullable=False,
+        nullable=False
     )
+
     messages = db.relationship(
         "Message",
         backref="conversation",
         cascade="all, delete-orphan",
-        lazy=True,
+        lazy=True
     )
 
 
 class Message(BaseModel):
-    """Database model storing individual chat messages inside a conversation."""
+    """Individual chat messages."""
 
     __tablename__ = "messages"
+
     __table_args__ = (
-        db.CheckConstraint("role IN ('user', 'model')", name="ck_messages_role"),
+        db.CheckConstraint(
+            "role IN ('user', 'model')",
+            name="ck_messages_role"
+        ),
     )
 
     id = db.Column(db.Integer, primary_key=True)
+
     user_id = db.Column(
-        db.Integer, db.ForeignKey("users.id"), nullable=False, index=True
+        db.Integer,
+        db.ForeignKey("users.id"),
+        nullable=False,
+        index=True
     )
+
     conversation_id = db.Column(
-        db.Integer, db.ForeignKey("conversations.id"), nullable=False, index=True
+        db.Integer,
+        db.ForeignKey("conversations.id"),
+        nullable=False,
+        index=True
     )
-    role = db.Column(db.String(20), nullable=False)
-    content = db.Column(db.Text, nullable=False)
+
+    role = db.Column(
+        db.String(20),
+        nullable=False
+    )
+
+    content = db.Column(
+        db.Text,
+        nullable=False
+    )
+
     created_at = db.Column(
         db.DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
-        nullable=False,
+        nullable=False
     )
 
 
-# Create any missing tables on startup
+# Create missing tables.
+# This does not migrate existing tables.
 with app.app_context():
     db.create_all()
 
-# Simple email format validation pattern
-EMAIL_REGEX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
+# --------------------------------------------------
+# VALIDATION
+# --------------------------------------------------
+
+EMAIL_REGEX = re.compile(
+    r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+)
+
+
+# --------------------------------------------------
+# USER LOADER
+# --------------------------------------------------
 
 @login_manager.user_loader
 def load_user(user_id: str):
-    """Load the logged-in user by ID for Flask-Login."""
+    """Load logged-in user."""
+
     try:
         return db.session.get(User, int(user_id))
     except (TypeError, ValueError):
         return None
 
 
-@app.route("/register", methods=["GET", "POST"])
-def register():
-    """Handle new user registration with email and password validation."""
-    # Redirect users who are already signed in straight to the chat page
+# --------------------------------------------------
+# MEMBERSHIP AND PERMISSION HELPERS
+# --------------------------------------------------
+
+def get_active_membership(user_id):
+    """Return membership in an active team."""
+
+    return (
+        Membership.query
+        .join(Team, Membership.team_id == Team.id)
+        .filter(
+            Membership.user_id == user_id,
+            Membership.status == "active",
+            Team.is_active.is_(True)
+        )
+        .first()
+    )
+
+
+def get_current_team_id():
+    """Return current user's active team ID."""
+
+    if not current_user.is_authenticated:
+        return None
+
+    if current_user.status != "approved":
+        return None
+
+    membership = get_active_membership(current_user.id)
+
+    if membership:
+        return membership.team_id
+
+    return None
+
+
+def is_superadmin():
+    """Check whether current user is an approved superadmin."""
+
+    return (
+        current_user.is_authenticated
+        and current_user.status == "approved"
+        and current_user.is_superadmin
+    )
+
+
+def is_team_admin():
+    """Check whether current user is a team admin."""
+
+    if not current_user.is_authenticated:
+        return False
+
+    membership = get_active_membership(current_user.id)
+
+    return (
+        membership is not None
+        and membership.role == "admin"
+    )
+
+
+# --------------------------------------------------
+# ACCESS CONTROL DECORATORS
+# --------------------------------------------------
+
+def superadmin_required(func):
+
+    @wraps(func)
+    def decorated_view(*args, **kwargs):
+
+        if not current_user.is_authenticated:
+            return redirect(url_for("login"))
+
+        if not is_superadmin():
+            abort(403)
+
+        return func(*args, **kwargs)
+
+    return decorated_view
+
+
+def team_member_required(func):
+
+    @wraps(func)
+    def decorated_view(*args, **kwargs):
+
+        if not current_user.is_authenticated:
+            return redirect(url_for("login"))
+
+        if not get_current_team_id():
+            abort(403)
+
+        return func(*args, **kwargs)
+
+    return decorated_view
+
+
+def get_superadmin_workspace_team_id():
+    """Return the active team selected by a superadmin for supervision."""
+
+    if not is_superadmin():
+        return None
+
+    team_id = session.get("superadmin_workspace_team_id")
+
+    if not team_id:
+        return None
+
+    team = db.session.get(Team, team_id)
+
+    if team is None or not team.is_active:
+        session.pop("superadmin_workspace_team_id", None)
+        return None
+
+    return team.id
+
+
+def get_shared_chat_team_id():
+    """Return the team allowed for the current shared-chat request."""
+
+    if is_superadmin():
+        return get_superadmin_workspace_team_id()
+
+    return get_current_team_id()
+
+
+def shared_chat_access_required(func):
+    """Allow employees in their team and superadmins in an entered workspace."""
+
+    @wraps(func)
+    def decorated_view(*args, **kwargs):
+
+        if not current_user.is_authenticated:
+            return redirect(url_for("login"))
+
+        if is_superadmin():
+            if not get_superadmin_workspace_team_id():
+                abort(403)
+        elif not get_current_team_id():
+            abort(403)
+
+        return func(*args, **kwargs)
+
+    return decorated_view
+
+
+# --------------------------------------------------
+# ACCOUNT STATUS CHECK
+# --------------------------------------------------
+
+@app.before_request
+def check_account_status():
+
     if current_user.is_authenticated:
+
+        if current_user.status != "approved":
+
+            logout_user()
+
+            if request.endpoint not in (
+                "login",
+                "register",
+                "google_login",
+                "google_callback",
+                "static",
+            ):
+                flash(
+                    "Your account is not approved.",
+                    "error"
+                )
+
+                return redirect(url_for("login"))
+
+
+# --------------------------------------------------
+# COMMON REDIRECT
+# --------------------------------------------------
+
+def role_home():
+    """Return the correct home page for the logged-in user."""
+
+    if current_user.is_superadmin:
+        return redirect(url_for("admin_dashboard"))
+
+    if get_current_team_id():
         return redirect(url_for("index"))
 
-    if request.method == "POST":
-        email = (request.form.get("email") or "").strip().lower()
-        password = request.form.get("password") or ""
-        confirm_password = request.form.get("confirm_password") or ""
+    logout_user()
 
-        # Validate email format and password rules before touching the database
+    flash(
+        "You do not currently belong to an active team. Contact the administrator.",
+        "error"
+    )
+
+    return redirect(url_for("login"))
+
+
+# --------------------------------------------------
+# REGISTRATION
+# --------------------------------------------------
+
+@app.route("/register", methods=["GET", "POST"])
+def register():
+
+    if current_user.is_authenticated:
+        return role_home()
+
+    if request.method == "POST":
+
+        username = (
+            request.form.get("username") or ""
+        ).strip()
+
+        email = (
+            request.form.get("email") or ""
+        ).strip().lower()
+
+        password = request.form.get("password") or ""
+
+        confirm_password = (
+            request.form.get("confirm_password") or ""
+        )
+
+        if len(username) < 2 or len(username) > 80:
+            flash(
+                "Username must be between 2 and 80 characters.",
+                "error"
+            )
+
+            return render_template(
+                "register.html",
+                username=username,
+                email=email
+            )
+
         if not EMAIL_REGEX.match(email):
-            flash("Please enter a valid email address.", "error")
-            return render_template("register.html", email=email)
+            flash(
+                "Please enter a valid email address.",
+                "error"
+            )
+
+            return render_template(
+                "register.html",
+                username=username,
+                email=email
+            )
 
         if len(password) < 8:
-            flash("Password must be at least 8 characters long.", "error")
-            return render_template("register.html", email=email)
+            flash(
+                "Password must be at least 8 characters long.",
+                "error"
+            )
+
+            return render_template(
+                "register.html",
+                username=username,
+                email=email
+            )
 
         if password != confirm_password:
-            flash("Passwords do not match.", "error")
-            return render_template("register.html", email=email)
+            flash(
+                "Passwords do not match.",
+                "error"
+            )
 
-        # Prevent duplicate accounts with the same email address
-        existing_user = User.query.filter_by(email=email).first()
+            return render_template(
+                "register.html",
+                username=username,
+                email=email
+            )
+
+        existing_user = User.query.filter_by(
+            email=email
+        ).first()
+
         if existing_user:
-            flash("An account with that email already exists. Please log in.", "error")
-            return render_template("register.html", email=email)
+            flash(
+                "An account with that email already exists.",
+                "error"
+            )
 
-        # Hash the password before storing the new user in PostgreSQL
+            return render_template(
+                "register.html",
+                username=username,
+                email=email
+            )
+
         new_user = User(
+            username=username,
             email=email,
             password_hash=generate_password_hash(password),
+            status="pending",
+            is_superadmin=False
         )
+
         db.session.add(new_user)
         db.session.commit()
 
-        flash("Account created successfully! Please log in.", "success")
+        flash(
+            "Account created successfully! Please wait for administrator approval.",
+            "success"
+        )
+
         return redirect(url_for("login"))
 
     return render_template("register.html")
 
 
+# --------------------------------------------------
+# LOGIN
+# --------------------------------------------------
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
-    """Authenticate an existing user and start a Flask-Login session."""
-    # Redirect users who are already signed in straight to the chat page
+
     if current_user.is_authenticated:
-        return redirect(url_for("index"))
+        return role_home()
 
     if request.method == "POST":
-        email = (request.form.get("email") or "").strip().lower()
+
+        email = (
+            request.form.get("email") or ""
+        ).strip().lower()
+
         password = request.form.get("password") or ""
 
-        # Validate basic email and password input
         if not EMAIL_REGEX.match(email):
-            flash("Please enter a valid email address.", "error")
-            return render_template("login.html", email=email)
+            flash(
+                "Please enter a valid email address.",
+                "error"
+            )
+
+            return render_template(
+                "login.html",
+                email=email
+            )
 
         if len(password) < 8:
-            flash("Password must be at least 8 characters long.", "error")
-            return render_template("login.html", email=email)
+            flash(
+                "Password must be at least 8 characters long.",
+                "error"
+            )
 
-        # Look up the user and verify the hashed password
-        user = User.query.filter_by(email=email).first()
-        if not user or not check_password_hash(user.password_hash, password):
-            flash("Incorrect email or password. Please try again.", "error")
-            return render_template("login.html", email=email)
+            return render_template(
+                "login.html",
+                email=email
+            )
 
-        # Log the user in and redirect to the protected chat page
-        login_user(user)
-        return redirect(url_for("index"))
+        user = User.query.filter_by(
+            email=email
+        ).first()
+
+        if (
+            not user
+            or not check_password_hash(
+                user.password_hash,
+                password
+            )
+        ):
+            flash(
+                "Incorrect email or password.",
+                "error"
+            )
+
+            return render_template(
+                "login.html",
+                email=email
+            )
+
+        if user.status == "pending":
+            flash(
+                "Please wait for approval from the administrator.",
+                "error"
+            )
+
+            return render_template(
+                "login.html",
+                email=email
+            )
+
+        if user.status == "rejected":
+            flash(
+                "Your account registration was rejected.",
+                "error"
+            )
+
+            return render_template(
+                "login.html",
+                email=email
+            )
+
+        if user.status == "approved":
+
+            login_user(user)
+
+            return role_home()
 
     return render_template("login.html")
 
 
+# --------------------------------------------------
+# LOGOUT
+# --------------------------------------------------
+
 @app.route("/logout")
 @login_required
 def logout():
-    """Log out the current user and redirect to the login page."""
+
     logout_user()
-    flash("You have been logged out.", "success")
+
+    flash(
+        "You have been logged out.",
+        "success"
+    )
+
     return redirect(url_for("login"))
+
+
+# --------------------------------------------------
+# EMPLOYEE PROFILE
+# --------------------------------------------------
+
+@app.route("/profile", methods=["GET", "POST"])
+@login_required
+def profile():
+    if request.method == "POST":
+        username = (request.form.get("username") or "").strip()
+
+        if len(username) < 2 or len(username) > 80:
+            flash("Username must be between 2 and 80 characters.", "error")
+            return render_template("profile.html")
+
+        current_user.username = username
+        db.session.commit()
+
+        flash("Username updated successfully.", "success")
+        return redirect(url_for("profile"))
+
+    return render_template("profile.html")
+
+
+# --------------------------------------------------
+# GOOGLE SIGN-IN
+# --------------------------------------------------
 
 @app.route("/auth/google")
 def google_login():
-    """Send the user to Google's sign-in page."""
-    if current_user.is_authenticated:
-        return redirect(url_for("index"))
 
-    if not os.getenv("GOOGLE_CLIENT_ID") or not os.getenv("GOOGLE_CLIENT_SECRET"):
-        flash("Google sign-in is not configured.", "error")
+    if current_user.is_authenticated:
+        return role_home()
+
+    if (
+        not os.getenv("GOOGLE_CLIENT_ID")
+        or not os.getenv("GOOGLE_CLIENT_SECRET")
+    ):
+        flash(
+            "Google sign-in is not configured.",
+            "error"
+        )
+
         return redirect(url_for("login"))
 
-    redirect_uri = url_for("google_callback", _external=True)
-    return google.authorize_redirect(redirect_uri)
+    redirect_uri = url_for(
+        "google_callback",
+        _external=True
+    )
+
+    return google.authorize_redirect(
+        redirect_uri,
+        prompt="select_account"
+    )
 
 
 @app.route("/auth/google/callback")
 def google_callback():
-    """Google sends the user back here with a signed proof of who they are."""
+
     try:
-        token = google.authorize_access_token()  # verifies the response with Google
+        token = google.authorize_access_token()
+
     except Exception:
-        flash("Google sign-in failed or was cancelled. Please try again.", "error")
+        flash(
+            "Google sign-in failed or was cancelled. Please try again.",
+            "error"
+        )
+
         return redirect(url_for("login"))
 
     info = token.get("userinfo") or {}
-    email = (info.get("email") or "").strip().lower()
 
-    # Only accept emails that Google has verified
+    email = (
+        info.get("email") or ""
+    ).strip().lower()
+
+    google_name = (
+        info.get("name") or ""
+    ).strip()
+
+    username = (
+        google_name[:80]
+        if google_name
+        else email.split("@")[0][:80]
+    )
+
     if not email or not info.get("email_verified"):
-        flash("Your Google email could not be verified.", "error")
+        flash(
+            "Your Google email could not be verified.",
+            "error"
+        )
+
         return redirect(url_for("login"))
 
-    # Find the user, or create an account on first Google sign-in
-    user = User.query.filter_by(email=email).first()
+    user = User.query.filter_by(
+        email=email
+    ).first()
+
     if user is None:
+
         user = User(
+            username=username,
             email=email,
-            # Google users never type a password, so store a random unusable one
-            password_hash=generate_password_hash(secrets.token_urlsafe(32)),
+            password_hash=generate_password_hash(
+                secrets.token_urlsafe(32)
+            ),
+            status="pending",
+            is_superadmin=False
         )
+
         db.session.add(user)
         db.session.commit()
 
-    login_user(user)
-    return redirect(url_for("index"))
+    elif not user.username:
+
+        user.username = username
+        db.session.commit()
+
+    if user.status == "pending":
+        flash(
+            "Please wait for approval from the administrator.",
+            "error"
+        )
+
+        return redirect(url_for("login"))
+
+    if user.status == "rejected":
+        flash(
+            "Your account registration was rejected.",
+            "error"
+        )
+
+        return redirect(url_for("login"))
+
+    if user.status == "approved":
+
+        login_user(user)
+
+        return role_home()
+
+    return redirect(url_for("login"))
+
+
+# --------------------------------------------------
+# EMPLOYEE SHARED CHAT HOME
+# --------------------------------------------------
 
 
 @app.route("/")
 @login_required
 def index():
-    """Render the chat page with the user's conversation sidebar and active chat messages."""
-    # Load all conversations owned by the logged-in user, newest first
+    # Superadmins should enter a team through the Admin Dashboard.
+    # Employees continue to use their own active team.
+    if is_superadmin():
+        workspace_team_id = get_superadmin_workspace_team_id()
+
+        if not workspace_team_id:
+            return redirect(url_for("admin_dashboard"))
+
+        team = db.session.get(Team, workspace_team_id)
+        team_id = workspace_team_id
+        is_superadmin_workspace = True
+        workspace_back_url = url_for("admin_dashboard")
+
+    else:
+        team_id = get_current_team_id()
+
+        if not team_id:
+            logout_user()
+            flash(
+                "You do not currently belong to an active team. Contact the administrator.",
+                "error"
+            )
+            return redirect(url_for("login"))
+
+        team = db.session.get(Team, team_id)
+        is_superadmin_workspace = False
+        workspace_back_url = None
+
     conversations = (
-        Conversation.query.filter_by(user_id=current_user.id)
-        .order_by(Conversation.updated_at.desc(), Conversation.id.desc())
+        Conversation.query
+        .filter_by(team_id=team_id)
+        .order_by(
+            Conversation.updated_at.desc(),
+            Conversation.id.desc()
+        )
         .all()
     )
 
-    # Select the requested conversation (enforcing ownership) or default to the newest one
     requested_id = request.args.get("conversation_id", type=int)
+
     if requested_id is not None:
         active_conversation = Conversation.query.filter_by(
-            id=requested_id, user_id=current_user.id
+            id=requested_id,
+            team_id=team_id
         ).first()
+
         if active_conversation is None:
             abort(404)
+
     elif conversations:
         active_conversation = conversations[0]
+
     else:
-        # Create an initial conversation for first-time users or after deleting all chats
         active_conversation = Conversation(
             user_id=current_user.id,
-            title="New chat",
+            team_id=team_id,
+            title="New chat"
         )
         db.session.add(active_conversation)
         db.session.commit()
         conversations = [active_conversation]
 
-    # Load saved messages for the active conversation in chronological order
     saved_messages = (
-        Message.query.filter_by(
-            user_id=current_user.id,
-            conversation_id=active_conversation.id,
-        )
+        Message.query
+        .filter_by(conversation_id=active_conversation.id)
         .order_by(Message.created_at.asc(), Message.id.asc())
         .all()
     )
+
+    message_user_ids = {
+        msg.user_id for msg in saved_messages if msg.role == "user"
+    }
+
+    message_users = {
+        user.id: user.username
+        for user in User.query.filter(
+            User.id.in_(message_user_ids)
+        ).all()
+    }
 
     return render_template(
         "index.html",
         conversations=conversations,
         active_conversation=active_conversation,
         messages=saved_messages,
+        message_users=message_users,
+        team_name=team.name if team else "Team Workspace",
+        is_superadmin_workspace=is_superadmin_workspace,
+        workspace_back_url=workspace_back_url
     )
 
 
+
+# --------------------------------------------------
+# SUPERADMIN TEAM WORKSPACE
+# --------------------------------------------------
+
+@app.route("/admin/teams/<int:team_id>/workspace")
+@login_required
+@superadmin_required
+def superadmin_team_workspace(team_id):
+    """Open a selected team's shared chat as a supervising superadmin."""
+
+    team = db.session.get(Team, team_id)
+
+    if team is None or not team.is_active:
+        abort(404)
+
+    # This selection is the boundary for the superadmin's chat API access.
+    session["superadmin_workspace_team_id"] = team.id
+
+    conversations = (
+        Conversation.query
+        .filter_by(team_id=team.id)
+        .order_by(
+            Conversation.updated_at.desc(),
+            Conversation.id.desc()
+        )
+        .all()
+    )
+
+    requested_id = request.args.get("conversation_id", type=int)
+
+    if requested_id is not None:
+        active_conversation = Conversation.query.filter_by(
+            id=requested_id,
+            team_id=team.id
+        ).first()
+
+        if active_conversation is None:
+            abort(404)
+    elif conversations:
+        active_conversation = conversations[0]
+    else:
+        active_conversation = Conversation(
+            user_id=current_user.id,
+            team_id=team.id,
+            title="New chat"
+        )
+        db.session.add(active_conversation)
+        db.session.commit()
+        conversations = [active_conversation]
+
+    saved_messages = (
+        Message.query
+        .filter_by(conversation_id=active_conversation.id)
+        .order_by(
+            Message.created_at.asc(),
+            Message.id.asc()
+        )
+        .all()
+    )
+
+    message_user_ids = {
+        msg.user_id
+        for msg in saved_messages
+        if msg.role == "user"
+    }
+
+    message_users = {
+        user.id: user.username
+        for user in User.query.filter(
+            User.id.in_(message_user_ids)
+        ).all()
+    }
+
+    return render_template(
+        "index.html",
+        conversations=conversations,
+        active_conversation=active_conversation,
+        messages=saved_messages,
+        message_users=message_users,
+        team_name=team.name,
+        is_superadmin_workspace=True,
+        workspace_back_url=url_for("admin_dashboard")
+    )
+
+
+# --------------------------------------------------
+# CREATE SHARED CONVERSATION
+# --------------------------------------------------
+
 @app.route("/conversations", methods=["POST"])
 @login_required
+@shared_chat_access_required
 def create_conversation():
-    """Create a new empty conversation for the current user."""
-    conv = Conversation(user_id=current_user.id, title="New chat")
+
+    team_id = get_shared_chat_team_id()
+
+    conv = Conversation(
+        user_id=current_user.id,
+        team_id=team_id,
+        title="New chat"
+    )
+
     db.session.add(conv)
     db.session.commit()
-    return jsonify({"id": conv.id, "title": conv.title}), 201
 
+    return jsonify({
+        "id": conv.id,
+        "title": conv.title
+    }), 201
+
+
+# --------------------------------------------------
+# GET SHARED CONVERSATION
+# --------------------------------------------------
 
 @app.route("/conversations/<int:conversation_id>", methods=["GET"])
 @login_required
-def get_conversation(conversation_id: int):
-    """Return a conversation's messages as JSON if it belongs to the current user."""
+@shared_chat_access_required
+def get_conversation(conversation_id):
+
+    team_id = get_shared_chat_team_id()
+
     conv = Conversation.query.filter_by(
-        id=conversation_id, user_id=current_user.id
+        id=conversation_id,
+        team_id=team_id
     ).first()
+
     if conv is None:
         abort(404)
 
     messages = (
-        Message.query.filter_by(
-            user_id=current_user.id,
-            conversation_id=conv.id,
+        Message.query
+        .filter_by(conversation_id=conv.id)
+        .order_by(
+            Message.created_at.asc(),
+            Message.id.asc()
         )
-        .order_by(Message.created_at.asc(), Message.id.asc())
         .all()
     )
-    return jsonify(
-        {
-            "id": conv.id,
-            "title": conv.title,
-            "messages": [{"role": m.role, "content": m.content} for m in messages],
-        }
-    )
+
+    user_ids = {
+        msg.user_id
+        for msg in messages
+        if msg.role == "user"
+    }
+
+    users = {
+        user.id: user.username
+        for user in User.query.filter(
+            User.id.in_(user_ids)
+        ).all()
+    }
+
+    return jsonify({
+        "id": conv.id,
+        "title": conv.title,
+        "messages": [
+            {
+                "role": msg.role,
+                "content": msg.content,
+                "sender": (
+                    users.get(msg.user_id)
+                    if msg.role == "user"
+                    else None
+                )
+            }
+            for msg in messages
+        ]
+    })
 
 
-@app.route("/conversations/<int:conversation_id>", methods=["DELETE"])
+# --------------------------------------------------
+# DELETE SHARED CONVERSATION
+# --------------------------------------------------
+
+@app.route(
+    "/conversations/<int:conversation_id>",
+    methods=["DELETE"]
+)
 @login_required
-def delete_conversation(conversation_id: int):
-    """Delete a conversation and its messages if it belongs to the current user."""
+@shared_chat_access_required
+def delete_conversation(conversation_id):
+
+    if not is_team_admin() and not is_superadmin():
+        abort(403)
+
+    team_id = get_shared_chat_team_id()
+
     conv = Conversation.query.filter_by(
-        id=conversation_id, user_id=current_user.id
+        id=conversation_id,
+        team_id=team_id
     ).first()
+
     if conv is None:
         abort(404)
 
     db.session.delete(conv)
     db.session.commit()
+
     return jsonify({"ok": True})
 
 
+# --------------------------------------------------
+# GEMINI CHAT
+# --------------------------------------------------
+
 @app.route("/chat", methods=["POST"])
 @login_required
+@shared_chat_access_required
 def chat():
-    """Receive a message and conversation_id, stream Gemini's reply, and save both turns."""
-    # Parse the incoming JSON payload safely
-    data = request.get_json(silent=True) or {}
-    raw_conversation_id = data.get("conversation_id")
 
-    # Verify conversation_id is valid and belongs to current_user; otherwise return 404
+    data = request.get_json(silent=True) or {}
+
+    raw_conversation_id = data.get(
+        "conversation_id"
+    )
+
     try:
         conversation_id = int(raw_conversation_id)
+
     except (TypeError, ValueError):
-        return Response("Conversation not found.", status=404, mimetype="text/plain")
+        return Response(
+            "Conversation not found.",
+            status=404,
+            mimetype="text/plain"
+        )
+
+    user_id = current_user.id
+    team_id = get_shared_chat_team_id()
+    admin_workspace = is_superadmin()
 
     conversation = Conversation.query.filter_by(
-        id=conversation_id, user_id=current_user.id
+        id=conversation_id,
+        team_id=team_id
     ).first()
+
     if conversation is None:
-        return Response("Conversation not found.", status=404, mimetype="text/plain")
+        return Response(
+            "Conversation not found.",
+            status=404,
+            mimetype="text/plain"
+        )
 
-    user_message = (data.get("message") or "").strip()
+    user_message = (
+        data.get("message") or ""
+    ).strip()
 
-    # Reject empty messages before calling the Gemini API
     if not user_message:
         return Response(
             "Please type a message before sending.",
             status=400,
-            mimetype="text/plain",
+            mimetype="text/plain"
         )
 
-    # Return a friendly error if the API key was not configured
     if client is None:
         return Response(
-            "The AI service is not configured. Please check GEMINI_API_KEY in .env.",
+            "The AI service is not configured.",
             status=500,
-            mimetype="text/plain",
+            mimetype="text/plain"
         )
 
-    # Capture user_id and load this conversation's last 20 messages BEFORE starting the generator,
-    # because Flask-Login's current_user proxy is not available inside the streaming generator
-    user_id = current_user.id
     recent_messages = (
-        Message.query.filter_by(
-            user_id=user_id,
-            conversation_id=conversation_id,
+        Message.query
+        .filter_by(
+            conversation_id=conversation_id
         )
-        .order_by(Message.created_at.desc(), Message.id.desc())
+        .order_by(
+            Message.created_at.desc(),
+            Message.id.desc()
+        )
         .limit(20)
         .all()
     )
+
     recent_messages.reverse()
+
     is_first_message = len(recent_messages) == 0
 
-    # Convert saved database messages into types.Content objects for chat history
     history_contents = [
         types.Content(
             role=msg.role,
-            parts=[types.Part.from_text(text=msg.content)],
+            parts=[
+                types.Part.from_text(
+                    text=msg.content
+                )
+            ]
         )
         for msg in recent_messages
     ]
 
     def generate():
-        """Stream response chunks from Gemini and persist the conversation once complete."""
-        chunks: list[str] = []
+
+        chunks = []
+
         try:
-            # Create a chat session pre-loaded with this conversation's recent history
+
             chat_session = client.chats.create(
                 model=MODEL_NAME,
                 config=types.GenerateContentConfig(
-                    system_instruction=SYSTEM_INSTRUCTION,
+                    system_instruction=SYSTEM_INSTRUCTION
                 ),
-                history=history_contents,
+                history=history_contents
             )
 
-            # Yield each text chunk as it arrives from Gemini
-            for chunk in chat_session.send_message_stream(user_message):
+            for chunk in chat_session.send_message_stream(
+                user_message
+            ):
+
                 text = chunk.text or ""
+
                 if text:
                     chunks.append(text)
                     yield text
 
             full_reply = "".join(chunks).strip()
+
             if not full_reply:
-                yield "I'm sorry, I couldn't generate a response. Please try again."
+                yield (
+                    "I'm sorry, I couldn't generate a response. "
+                    "Please try again."
+                )
                 return
 
-            # Save both turns and update the conversation title/timestamp after streaming succeeds
             with app.app_context():
+
+                # Confirm the conversation still belongs to
+                # the same active team before saving.
+                conv = Conversation.query.filter_by(
+                    id=conversation_id,
+                    team_id=team_id
+                ).first()
+
+                user = db.session.get(User, user_id)
+                team = db.session.get(Team, team_id)
+
+                if admin_workspace:
+                    access_is_valid = (
+                        team is not None
+                        and team.is_active
+                        and user is not None
+                        and user.is_superadmin
+                    )
+                else:
+                    membership = (
+                        Membership.query
+                        .join(
+                            Team,
+                            Membership.team_id == Team.id
+                        )
+                        .filter(
+                            Membership.user_id == user_id,
+                            Membership.team_id == team_id,
+                            Membership.status == "active",
+                            Team.is_active.is_(True)
+                        )
+                        .first()
+                    )
+                    access_is_valid = membership is not None
+
+                if (
+                    conv is None
+                    or not access_is_valid
+                    or user is None
+                    or user.status != "approved"
+                ):
+                    db.session.rollback()
+                    return
+
                 db.session.add(
                     Message(
                         user_id=user_id,
                         conversation_id=conversation_id,
                         role="user",
-                        content=user_message,
+                        content=user_message
                     )
                 )
+
                 db.session.add(
                     Message(
                         user_id=user_id,
                         conversation_id=conversation_id,
                         role="model",
-                        content=full_reply,
+                        content=full_reply
                     )
                 )
-                conv = db.session.get(Conversation, conversation_id)
-                if conv is not None and conv.user_id == user_id:
-                    if is_first_message:
-                        conv.title = user_message[:40]
-                    conv.updated_at = datetime.now(timezone.utc)
+
+                if is_first_message:
+                    conv.title = user_message[:40]
+
+                conv.updated_at = datetime.now(timezone.utc)
+
                 db.session.commit()
 
         except Exception:
-            # Do not save anything if the Gemini stream fails; yield a friendly error message
+
             with app.app_context():
                 db.session.rollback()
+
             prefix = "\n\n" if chunks else ""
-            yield f"{prefix}Sorry, something went wrong while talking to the AI. Please try again."
 
-    return Response(generate(), mimetype="text/plain")
+            yield (
+                f"{prefix}Sorry, something went wrong while "
+                "talking to the AI. Please try again."
+            )
 
+    return Response(
+        generate(),
+        mimetype="text/plain"
+    )
+
+
+# --------------------------------------------------
+# SUPERADMIN DASHBOARD
+# --------------------------------------------------
+
+@app.route("/admin")
+@login_required
+@superadmin_required
+def admin_dashboard():
+
+    pending_users = (
+        User.query
+        .filter_by(status="pending")
+        .order_by(User.created_at.asc())
+        .all()
+    )
+
+    teams = (
+        Team.query
+        .order_by(Team.name.asc())
+        .all()
+    )
+
+    approved_users = (
+        User.query
+        .filter_by(status="approved")
+        .order_by(User.email.asc())
+        .all()
+    )
+
+    member_data = []
+
+    for user in approved_users:
+
+        membership = (
+            Membership.query
+            .filter_by(
+                user_id=user.id,
+                status="active"
+            )
+            .first()
+        )
+
+        team = None
+
+        if membership:
+            team = db.session.get(
+                Team,
+                membership.team_id
+            )
+
+            if team and not team.is_active:
+                team = None
+
+        member_data.append({
+            "user": user,
+            "team": team,
+            "has_active_membership": membership is not None
+        })
+
+    return render_template(
+        "admin.html",
+        pending_users=pending_users,
+        teams=teams,
+        member_data=member_data
+    )
+
+
+# --------------------------------------------------
+# APPROVE REGISTRATION
+# --------------------------------------------------
+
+
+@app.route(
+    "/admin/users/<int:user_id>/approve",
+    methods=["POST"]
+)
+@login_required
+@superadmin_required
+def approve_user(user_id):
+
+    user = db.session.get(User, user_id)
+
+    if user is not None and user.id == current_user.id:
+        abort(403)
+
+    if user is None or user.status != "pending":
+        abort(404)
+
+    # Remove any previous memberships.
+    memberships = Membership.query.filter_by(
+        user_id=user.id
+    ).all()
+
+    for old_membership in memberships:
+        old_membership.status = "removed"
+
+    # Superadmins do not need team membership.
+    if user.is_superadmin:
+
+        user.status = "approved"
+
+        db.session.commit()
+
+        flash(
+            "Superadmin approved successfully without team assignment.",
+            "success"
+        )
+
+        return redirect(url_for("admin_dashboard"))
+
+    # Regular employees must be assigned to an active team.
+    team_id = request.form.get("team_id", type=int)
+    team = db.session.get(Team, team_id)
+
+    if team is None or not team.is_active:
+        flash(
+            "Please select a valid active team.",
+            "error"
+        )
+
+        return redirect(url_for("admin_dashboard"))
+
+    membership = Membership.query.filter_by(
+        user_id=user.id,
+        team_id=team.id
+    ).first()
+
+    if membership is None:
+        membership = Membership(
+            user_id=user.id,
+            team_id=team.id,
+            role="member",
+            status="active"
+        )
+        db.session.add(membership)
+    else:
+        membership.role = "member"
+        membership.status = "active"
+
+    membership.approved_by = current_user.id
+    membership.approved_at = datetime.now(timezone.utc)
+
+    user.status = "approved"
+
+    db.session.commit()
+
+    flash(
+        "User approved and assigned to the selected team.",
+        "success"
+    )
+
+    return redirect(url_for("admin_dashboard"))
+
+
+# --------------------------------------------------
+# REJECT REGISTRATION
+# --------------------------------------------------
+
+@app.route(
+    "/admin/users/<int:user_id>/reject",
+    methods=["POST"]
+)
+@login_required
+@superadmin_required
+def reject_user(user_id):
+
+    user = db.session.get(User, user_id)
+
+    if user is None or user.status != "pending":
+        abort(404)
+
+    if user.is_superadmin:
+        abort(403)
+
+    user.status = "rejected"
+
+    memberships = Membership.query.filter_by(
+        user_id=user.id
+    ).all()
+
+    for membership in memberships:
+        membership.status = "removed"
+
+    db.session.commit()
+
+    flash(
+        "User registration rejected.",
+        "success"
+    )
+
+    return redirect(url_for("admin_dashboard"))
+
+
+# --------------------------------------------------
+# CREATE TEAM
+# --------------------------------------------------
+
+@app.route(
+    "/admin/teams/create",
+    methods=["POST"]
+)
+@login_required
+@superadmin_required
+def create_team():
+
+    name = (
+        request.form.get("name") or ""
+    ).strip()
+
+    if not name:
+        flash(
+            "Please enter a team name.",
+            "error"
+        )
+
+        return redirect(url_for("admin_dashboard"))
+
+    if len(name) > 100:
+        flash(
+            "Team name must be 100 characters or fewer.",
+            "error"
+        )
+
+        return redirect(url_for("admin_dashboard"))
+
+    existing_team = Team.query.filter(
+        db.func.lower(Team.name) == name.lower()
+    ).first()
+
+    if existing_team:
+        flash(
+            "A team with this name already exists.",
+            "error"
+        )
+
+        return redirect(url_for("admin_dashboard"))
+
+    team = Team(
+        name=name,
+        is_active=True
+    )
+
+    db.session.add(team)
+    db.session.commit()
+
+    flash(
+        "Team created successfully.",
+        "success"
+    )
+
+    return redirect(url_for("admin_dashboard"))
+
+
+# --------------------------------------------------
+# DEACTIVATE TEAM
+# --------------------------------------------------
+
+@app.route(
+    "/admin/teams/<int:team_id>/deactivate",
+    methods=["POST"]
+)
+@login_required
+@superadmin_required
+def deactivate_team(team_id):
+
+    team = db.session.get(Team, team_id)
+
+    if team is None:
+        abort(404)
+
+    team.is_active = False
+
+    db.session.commit()
+
+    flash(
+        "Team deactivated successfully. Its conversations have been preserved.",
+        "success"
+    )
+
+    return redirect(url_for("admin_dashboard"))
+
+
+# --------------------------------------------------
+# ACTIVATE TEAM
+# --------------------------------------------------
+
+@app.route(
+    "/admin/teams/<int:team_id>/activate",
+    methods=["POST"]
+)
+@login_required
+@superadmin_required
+def activate_team(team_id):
+
+    team = db.session.get(Team, team_id)
+
+    if team is None:
+        abort(404)
+
+    team.is_active = True
+
+    db.session.commit()
+
+    flash(
+        "Team activated successfully.",
+        "success"
+    )
+
+    return redirect(url_for("admin_dashboard"))
+
+
+# --------------------------------------------------
+# MOVE EMPLOYEE TO ANOTHER TEAM
+# --------------------------------------------------
+
+@app.route(
+    "/admin/users/<int:user_id>/move",
+    methods=["POST"]
+)
+@login_required
+@superadmin_required
+def move_user(user_id):
+
+    user = db.session.get(User, user_id)
+
+    if user is None or user.status != "approved":
+        abort(404)
+
+    if user.is_superadmin:
+        abort(403)
+
+    team_id = request.form.get(
+        "team_id",
+        type=int
+    )
+
+    team = db.session.get(Team, team_id)
+
+    if team is None or not team.is_active:
+        flash(
+            "Please select an active team.",
+            "error"
+        )
+
+        return redirect(url_for("admin_dashboard"))
+
+    memberships = Membership.query.filter_by(
+        user_id=user.id
+    ).all()
+
+    for membership in memberships:
+        membership.status = "removed"
+
+    membership = Membership.query.filter_by(
+        user_id=user.id,
+        team_id=team.id
+    ).first()
+
+    if membership is None:
+
+        membership = Membership(
+            user_id=user.id,
+            team_id=team.id,
+            role="member",
+            status="active",
+            approved_by=current_user.id,
+            approved_at=datetime.now(timezone.utc)
+        )
+
+        db.session.add(membership)
+
+    else:
+
+        membership.status = "active"
+        membership.approved_by = current_user.id
+        membership.approved_at = datetime.now(timezone.utc)
+
+    db.session.commit()
+
+    flash(
+        "Employee moved to the selected team.",
+        "success"
+    )
+
+    return redirect(url_for("admin_dashboard"))
+
+
+# --------------------------------------------------
+# DEACTIVATE EMPLOYEE
+# --------------------------------------------------
+
+@app.route(
+    "/admin/users/<int:user_id>/deactivate",
+    methods=["POST"]
+)
+@login_required
+@superadmin_required
+def deactivate_member(user_id):
+
+    user = db.session.get(User, user_id)
+
+    if user is None or user.status != "approved":
+        abort(404)
+
+    if user.is_superadmin or user.id == current_user.id:
+        abort(403)
+
+    memberships = Membership.query.filter_by(
+        user_id=user.id,
+        status="active"
+    ).all()
+
+    for membership in memberships:
+        membership.status = "removed"
+
+    db.session.commit()
+
+    flash(
+        "Employee deactivated successfully.",
+        "success"
+    )
+
+    return redirect(url_for("admin_dashboard"))
+
+
+# --------------------------------------------------
+# REACTIVATE EMPLOYEE
+# --------------------------------------------------
+
+@app.route(
+    "/admin/users/<int:user_id>/reactivate",
+    methods=["POST"]
+)
+@login_required
+@superadmin_required
+def reactivate_member(user_id):
+
+    user = db.session.get(User, user_id)
+
+    if user is None or user.status != "approved":
+        abort(404)
+
+    if user.is_superadmin:
+        abort(403)
+
+    active_membership = Membership.query.filter_by(
+        user_id=user.id,
+        status="active"
+    ).first()
+
+    if active_membership:
+
+        flash(
+            "Employee already has an active membership.",
+            "error"
+        )
+
+        return redirect(url_for("admin_dashboard"))
+
+    previous_membership = (
+        Membership.query
+        .join(
+            Team,
+            Membership.team_id == Team.id
+        )
+        .filter(
+            Membership.user_id == user.id,
+            Membership.status == "removed",
+            Team.is_active.is_(True)
+        )
+        .order_by(
+            Membership.updated_at.desc()
+        )
+        .first()
+    )
+
+    if previous_membership is None:
+
+        flash(
+            "No previous active team is available. Assign the employee to a team instead.",
+            "error"
+        )
+
+        return redirect(url_for("admin_dashboard"))
+
+    previous_membership.status = "active"
+
+    previous_membership.approved_by = current_user.id
+
+    previous_membership.approved_at = datetime.now(timezone.utc)
+
+    db.session.commit()
+
+    flash(
+        "Employee reactivated successfully.",
+        "success"
+    )
+
+    return redirect(url_for("admin_dashboard"))
+
+
+# --------------------------------------------------
+# RUN APPLICATION
+# --------------------------------------------------
 
 if __name__ == "__main__":
-    # Debug mode only on your own computer, never online
-    app.run(debug=not IS_PRODUCTION)
+
+    app.run(
+        debug=not IS_PRODUCTION
+    )

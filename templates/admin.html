@@ -1,0 +1,768 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#111827">
+    <title>Admin Dashboard | AI Workspace</title>
+
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            min-height: 100vh;
+            background: #0b1120;
+            color: #e5e7eb;
+            font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        }
+
+        button,
+        input,
+        select {
+            font: inherit;
+        }
+
+        .app-layout {
+            display: flex;
+            min-height: 100vh;
+        }
+
+        .sidebar {
+            width: 250px;
+            min-width: 250px;
+            background: #111827;
+            border-right: 1px solid #263244;
+            padding: 25px 18px;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 0 8px 30px;
+            border-bottom: 1px solid #263244;
+        }
+
+        .brand-icon {
+            width: 42px;
+            height: 42px;
+            display: grid;
+            place-items: center;
+            background: #3730a3;
+            border-radius: 12px;
+            font-size: 22px;
+        }
+
+        .brand h2 {
+            font-size: 17px;
+            margin: 0;
+            color: #fff;
+        }
+
+        .brand span {
+            font-size: 12px;
+            color: #94a3b8;
+        }
+
+        .nav-heading {
+            margin: 30px 10px 12px;
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 1.2px;
+            color: #64748b;
+        }
+
+        .nav-link {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 13px 14px;
+            margin: 4px 0;
+            color: #aab6c8;
+            text-decoration: none;
+            border-radius: 9px;
+            font-size: 14px;
+            transition: 0.2s;
+        }
+
+        .nav-link:hover,
+        .nav-link.active {
+            background: #273449;
+            color: #fff;
+        }
+
+        .nav-link.active {
+            border-left: 3px solid #818cf8;
+        }
+
+        .sidebar-bottom {
+            margin-top: auto;
+            padding-top: 20px;
+            border-top: 1px solid #263244;
+        }
+
+        .main-content {
+            flex: 1;
+            min-width: 0;
+            padding: 35px;
+        }
+
+        .topbar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 15px;
+            margin-bottom: 25px;
+        }
+
+        .page-heading h1 {
+            margin: 0;
+            color: #fff;
+            font-size: 27px;
+        }
+
+        .page-heading p {
+            margin: 8px 0 0;
+            color: #94a3b8;
+            font-size: 14px;
+        }
+
+        .admin-badge {
+            padding: 9px 14px;
+            border-radius: 20px;
+            background: #312e81;
+            color: #c7d2fe;
+            font-size: 12px;
+            font-weight: 700;
+        }
+
+        .supervision-note {
+            background: #172554;
+            border: 1px solid #3730a3;
+            color: #c7d2fe;
+            border-radius: 11px;
+            padding: 16px 18px;
+            margin-bottom: 25px;
+            font-size: 13px;
+            line-height: 1.7;
+        }
+
+        .flash {
+            padding: 13px 16px;
+            margin-bottom: 18px;
+            border-radius: 9px;
+            background: #1e3a5f;
+            border: 1px solid #315a85;
+            color: #dbeafe;
+            font-size: 14px;
+        }
+
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 18px;
+            margin-bottom: 30px;
+        }
+
+        .stat-card {
+            background: #151f30;
+            border: 1px solid #29364a;
+            padding: 22px;
+            border-radius: 13px;
+        }
+
+        .stat-label {
+            color: #94a3b8;
+            font-size: 13px;
+        }
+
+        .stat-number {
+            display: block;
+            margin-top: 12px;
+            color: #fff;
+            font-size: 30px;
+            font-weight: 700;
+        }
+
+        .stat-description {
+            margin-top: 6px;
+            color: #64748b;
+            font-size: 12px;
+        }
+
+        .section {
+            background: #151f30;
+            border: 1px solid #29364a;
+            padding: 24px;
+            border-radius: 13px;
+            margin-bottom: 24px;
+        }
+
+        .section-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            margin-bottom: 20px;
+        }
+
+        .section-header h2 {
+            margin: 0;
+            font-size: 19px;
+            color: #fff;
+        }
+
+        .section-subtitle {
+            margin-top: 6px;
+            font-size: 13px;
+            color: #94a3b8;
+        }
+
+        .count-badge {
+            background: #29364a;
+            color: #cbd5e1;
+            padding: 6px 11px;
+            border-radius: 20px;
+            font-size: 12px;
+            white-space: nowrap;
+        }
+
+        .record-card {
+            background: #101a2a;
+            border: 1px solid #2b394e;
+            border-radius: 10px;
+            padding: 18px;
+            margin-top: 13px;
+        }
+
+        .record-top {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+
+        .record-name {
+            font-size: 15px;
+            font-weight: 700;
+            color: #f8fafc;
+        }
+
+        .record-email {
+            margin-top: 6px;
+            color: #94a3b8;
+            font-size: 13px;
+            overflow-wrap: anywhere;
+        }
+
+        .record-info {
+            margin-top: 12px;
+            color: #aab6c8;
+            font-size: 13px;
+            line-height: 1.7;
+        }
+
+        .status {
+            display: inline-block;
+            padding: 6px 10px;
+            border-radius: 20px;
+            font-size: 11px;
+            font-weight: 700;
+        }
+
+        .status-active {
+            background: #064e3b;
+            color: #6ee7b7;
+        }
+
+        .status-inactive {
+            background: #4c1d1d;
+            color: #fca5a5;
+        }
+
+        .status-pending {
+            background: #713f12;
+            color: #fcd34d;
+        }
+
+        .status-admin {
+            background: #312e81;
+            color: #c7d2fe;
+        }
+
+        .action-form {
+            display: inline-flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-top: 14px;
+            margin-right: 7px;
+        }
+
+        input,
+        select {
+            background: #0b1423;
+            color: #e5e7eb;
+            border: 1px solid #37465c;
+            padding: 11px 13px;
+            border-radius: 8px;
+            outline: none;
+            min-width: 180px;
+        }
+
+        input:focus,
+        select:focus {
+            border-color: #818cf8;
+        }
+
+        select option {
+            background: #111827;
+        }
+
+        button,
+        .action-button {
+            padding: 10px 15px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            color: #fff;
+            font-weight: 600;
+            font-size: 12px;
+            transition: 0.2s;
+            text-decoration: none;
+            display: inline-block;
+            text-align: center;
+        }
+
+        button:hover,
+        .action-button:hover {
+            filter: brightness(1.12);
+            transform: translateY(-1px);
+        }
+
+        button:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+
+        .primary {
+            background: #4f46e5;
+        }
+
+        .approve,
+        .activate {
+            background: #047857;
+        }
+
+        .reject,
+        .deactivate {
+            background: #b91c1c;
+        }
+
+        .supervise {
+            background: #0e7490;
+        }
+
+        .empty {
+            padding: 25px 10px;
+            text-align: center;
+            color: #94a3b8;
+            font-size: 14px;
+        }
+
+        .create-team-form {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .create-team-form input {
+            flex: 1;
+            min-width: 220px;
+        }
+
+        .footer-links {
+            display: flex;
+            gap: 12px;
+            flex-wrap: wrap;
+            margin-top: 30px;
+        }
+
+        .footer-links a {
+            display: inline-block;
+            padding: 11px 16px;
+            border-radius: 8px;
+            text-decoration: none;
+            font-size: 13px;
+            font-weight: 600;
+        }
+
+        .back-link {
+            background: #273449;
+            color: #e2e8f0;
+        }
+
+        .logout-link {
+            background: #7f1d1d;
+            color: #fecaca;
+        }
+
+        @media (max-width: 850px) {
+            .sidebar {
+                width: 210px;
+                min-width: 210px;
+            }
+
+            .main-content {
+                padding: 24px;
+            }
+        }
+
+        @media (max-width: 650px) {
+            .app-layout {
+                flex-direction: column;
+            }
+
+            .sidebar {
+                width: 100%;
+                min-width: 0;
+                padding: 15px;
+            }
+
+            .brand {
+                padding-bottom: 15px;
+            }
+
+            .nav-heading {
+                margin-top: 15px;
+            }
+
+            .sidebar-bottom {
+                display: none;
+            }
+
+            .main-content {
+                padding: 18px;
+            }
+
+            .stats-grid {
+                grid-template-columns: 1fr;
+            }
+
+            .topbar {
+                align-items: flex-start;
+                flex-direction: column;
+            }
+
+            .section {
+                padding: 17px;
+            }
+
+            .action-form {
+                display: flex;
+                width: 100%;
+            }
+
+            .action-form input,
+            .action-form select {
+                width: 100%;
+                min-width: 0;
+            }
+
+            .action-form button,
+            .action-form .action-button {
+                width: 100%;
+            }
+
+            .create-team-form {
+                flex-direction: column;
+            }
+
+            .create-team-form input {
+                width: 100%;
+                min-width: 0;
+            }
+
+            .create-team-form button {
+                width: 100%;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <div class="app-layout">
+
+        <aside class="sidebar">
+            <div class="brand">
+                <div class="brand-icon">✦</div>
+                <div>
+                    <h2>AI Workspace</h2>
+                    <span>Administration</span>
+                </div>
+            </div>
+
+            <div class="nav-heading">ADMINISTRATION</div>
+
+            <a href="#overview" class="nav-link active"><span>▦</span>Dashboard Overview</a>
+            <a href="#pending" class="nav-link"><span>◷</span>Pending Registrations</a>
+            <a href="#teams" class="nav-link"><span>▤</span>Team Management</a>
+            <a href="#employees" class="nav-link"><span>♙</span>Employee Management</a>
+
+            <div class="sidebar-bottom">
+                <a href="{{ url_for('index') }}" class="nav-link">
+                    <span>←</span>Shared AI Chat
+                </a>
+                <a href="{{ url_for('logout') }}" class="nav-link">
+                    <span>↪</span>Logout
+                </a>
+            </div>
+        </aside>
+
+        <main class="main-content">
+
+            <header class="topbar">
+                <div class="page-heading">
+                    <h1>Admin Dashboard</h1>
+                    <p>Manage registrations, employees, teams and workspace supervision.</p>
+                </div>
+                <div class="admin-badge">SUPERADMIN</div>
+            </header>
+
+            <div class="supervision-note">
+                <strong>Superadmin access:</strong>
+                You can supervise active team workspaces without being an employee
+                or an active member of those teams. Open a team's workspace to view
+                its shared conversations and participate as an administrator.
+            </div>
+
+            {% with messages = get_flashed_messages(with_categories=true) %}
+            {% if messages %}
+            {% for category, message in messages %}
+            <div class="flash">{{ message }}</div>
+            {% endfor %}
+            {% endif %}
+            {% endwith %}
+
+            <section id="overview" class="stats-grid">
+                <div class="stat-card">
+                    <span class="stat-label">Pending Registrations</span>
+                    <strong class="stat-number">{{ pending_users|length }}</strong>
+                    <div class="stat-description">Waiting for approval</div>
+                </div>
+
+                <div class="stat-card">
+                    <span class="stat-label">Total Teams</span>
+                    <strong class="stat-number">{{ teams|length }}</strong>
+                    <div class="stat-description">Created workspaces</div>
+                </div>
+
+                <div class="stat-card">
+                    <span class="stat-label">Employee Accounts</span>
+                    <strong class="stat-number">{{ member_data|length }}</strong>
+                    <div class="stat-description">Approved accounts shown below</div>
+                </div>
+            </section>
+
+            <section id="pending" class="section">
+                <div class="section-header">
+                    <div>
+                        <h2>Pending Registrations</h2>
+                        <div class="section-subtitle">Review and approve new employee accounts.</div>
+                    </div>
+                    <span class="count-badge">{{ pending_users|length }} Pending</span>
+                </div>
+
+                {% if pending_users %}
+                {% for user in pending_users %}
+                <div class="record-card">
+                    <div class="record-top">
+                        <div>
+                            <div class="record-name">{{ user.username or 'Username not set' }}</div>
+                            <div class="record-email">{{ user.email }}</div>
+                        </div>
+                        <span class="status status-pending">Pending Approval</span>
+                    </div>
+
+                    <form class="action-form" method="POST" action="{{ url_for('approve_user', user_id=user.id) }}">
+                        <select name="team_id" required>
+                            <option value="">Select a team</option>
+                            {% for team in teams %}
+                            {% if team.is_active %}
+                            <option value="{{ team.id }}">{{ team.name }}</option>
+                            {% endif %}
+                            {% endfor %}
+                        </select>
+                        <button type="submit" class="approve">Approve Employee</button>
+                    </form>
+
+                    <form class="action-form" method="POST" action="{{ url_for('reject_user', user_id=user.id) }}">
+                        <button type="submit" class="reject">Reject</button>
+                    </form>
+                </div>
+                {% endfor %}
+                {% else %}
+                <div class="empty">No pending registrations at the moment.</div>
+                {% endif %}
+            </section>
+
+            <section class="section">
+                <div class="section-header">
+                    <div>
+                        <h2>Create a Team</h2>
+                        <div class="section-subtitle">Create a new workspace for employees.</div>
+                    </div>
+                </div>
+
+                <form method="POST" action="{{ url_for('create_team') }}" class="create-team-form">
+                    <input type="text" name="name" placeholder="Enter team name" required>
+                    <button type="submit" class="primary">+ Create Team</button>
+                </form>
+            </section>
+
+            <section id="teams" class="section">
+                <div class="section-header">
+                    <div>
+                        <h2>Team Management and Supervision</h2>
+                        <div class="section-subtitle">
+                            Open an active team's Shared AI Chat workspace or manage its status.
+                        </div>
+                    </div>
+                    <span class="count-badge">{{ teams|length }} Teams</span>
+                </div>
+
+                {% if teams %}
+                {% for team in teams %}
+                <div class="record-card">
+                    <div class="record-top">
+                        <div class="record-name">{{ team.name }}</div>
+
+                        {% if team.is_active %}
+                        <span class="status status-active">Active</span>
+                        {% else %}
+                        <span class="status status-inactive">Inactive</span>
+                        {% endif %}
+                    </div>
+
+                    {% if team.is_active %}
+                    <a class="action-button supervise"
+                        href="{{ url_for('superadmin_team_workspace', team_id=team.id) }}">
+                        Open Team Workspace →
+                    </a>
+
+                    <form method="POST" action="{{ url_for('deactivate_team', team_id=team.id) }}" class="action-form">
+                        <button type="submit" class="deactivate">Deactivate Team</button>
+                    </form>
+                    {% else %}
+                    <div class="record-info">
+                        This team is inactive. Its workspace cannot be opened until it is reactivated.
+                    </div>
+
+                    <form method="POST" action="{{ url_for('activate_team', team_id=team.id) }}" class="action-form">
+                        <button type="submit" class="activate">Reactivate Team</button>
+                    </form>
+                    {% endif %}
+                </div>
+                {% endfor %}
+                {% else %}
+                <div class="empty">No teams have been created yet.</div>
+                {% endif %}
+            </section>
+
+            <section id="employees" class="section">
+                <div class="section-header">
+                    <div>
+                        <h2>Employee Management</h2>
+                        <div class="section-subtitle">
+                            View employees and manage their team access.
+                        </div>
+                    </div>
+                    <span class="count-badge">{{ member_data|length }} Accounts</span>
+                </div>
+
+                {% if member_data %}
+                {% for item in member_data %}
+                <div class="record-card">
+                    <div class="record-top">
+                        <div>
+                            <div class="record-name">
+                                {{ item.user.username or 'Username not set' }}
+                            </div>
+                            <div class="record-email">{{ item.user.email }}</div>
+                        </div>
+
+                        {% if item.user.is_superadmin %}
+                        <span class="status status-admin">Protected Superadmin</span>
+                        {% elif item.team %}
+                        <span class="status status-active">Active</span>
+                        {% else %}
+                        <span class="status status-inactive">No Active Team</span>
+                        {% endif %}
+                    </div>
+
+                    <div class="record-info">
+                        <strong>Assigned Team:</strong>
+                        {% if item.team %}
+                        {{ item.team.name }}
+                        {% else %}
+                        No active team
+                        {% endif %}
+                    </div>
+
+                    {% if item.user.is_superadmin %}
+                    <div class="record-info">
+                        This is the administrator account. It is protected from
+                        employee deactivation and team reassignment here.
+                    </div>
+                    {% else %}
+                    <form method="POST" action="{{ url_for('move_user', user_id=item.user.id) }}" class="action-form">
+                        <select name="team_id" required>
+                            <option value="">Choose a team</option>
+                            {% for team in teams %}
+                            {% if team.is_active %}
+                            <option value="{{ team.id }}" {% if item.team and item.team.id==team.id %}selected{% endif
+                                %}>
+                                {{ team.name }}
+                            </option>
+                            {% endif %}
+                            {% endfor %}
+                        </select>
+                        <button type="submit" class="primary">Assign / Move Team</button>
+                    </form>
+
+                    {% if item.team %}
+                    <form method="POST" action="{{ url_for('deactivate_member', user_id=item.user.id) }}"
+                        class="action-form">
+                        <button type="submit" class="deactivate">Deactivate Employee</button>
+                    </form>
+                    {% else %}
+                    <form method="POST" action="{{ url_for('reactivate_member', user_id=item.user.id) }}"
+                        class="action-form">
+                        <button type="submit" class="activate">Reactivate Employee</button>
+                    </form>
+                    {% endif %}
+                    {% endif %}
+                </div>
+                {% endfor %}
+                {% else %}
+                <div class="empty">No approved employees found.</div>
+                {% endif %}
+            </section>
+
+            <footer class="footer-links">
+                <a href="{{ url_for('index') }}" class="back-link">← Back to Shared AI Chat</a>
+                <a href="{{ url_for('logout') }}" class="logout-link">Logout</a>
+            </footer>
+
+        </main>
+    </div>
+</body>
+
+</html>

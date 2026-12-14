@@ -1,82 +1,337 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AI Assistant Chat</title>
-    <!-- Link the stylesheet served from Flask's static folder -->
+    <meta name="theme-color" content="#111827">
+
+    <title>Team Workspace | AI Assistant</title>
+
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
+
 <body>
-    <!-- Main two-column shell with the Chats sidebar on the left and active chat on the right -->
-    <div id="app-shell" class="app-shell" data-active-conversation-id="{{ active_conversation.id }}">
-        <!-- Left sidebar with Chats tab, New chat button, and conversation list -->
+
+    <div id="app-shell" class="app-shell" data-active-conversation-id="{{ active_conversation.id }}"
+        data-current-user-email="{{ current_user.email }}"
+        data-current-user-name="{{ current_user.username or current_user.email }}">
+
+        <!-- SIDEBAR -->
         <aside class="sidebar">
+
+            <div class="sidebar-brand">
+                <div class="brand-icon">✦</div>
+
+                <div class="brand-details">
+                    <h2>AI Workspace</h2>
+                    <span>Team collaboration</span>
+                </div>
+            </div>
+
+            <div class="sidebar-section-heading">
+                WORKSPACE
+            </div>
+
             <div class="sidebar-tabs">
-                <button type="button" class="sidebar-tab active">Chats</button>
+                <button type="button" class="sidebar-tab active">
+                    <span>▤</span>
+                    Shared AI Chat
+                </button>
             </div>
 
             <div class="sidebar-actions">
-                <button type="button" id="new-chat-button" class="new-chat-button">+ New chat</button>
+                <button type="button" id="new-chat-button" class="new-chat-button">
+                    <span>＋</span>
+                    New conversation
+                </button>
+            </div>
+
+            <div class="conversation-heading">
+                <span>CONVERSATIONS</span>
             </div>
 
             <ul id="conversation-list" class="conversation-list">
+
                 {% for conv in conversations %}
-                    <li
-                        class="conversation-item {{ 'active' if conv.id == active_conversation.id else '' }}"
-                        data-conversation-id="{{ conv.id }}"
-                    >
-                        <button type="button" class="conversation-select" title="{{ conv.title }}">{{ conv.title }}</button>
-                        <button
-                            type="button"
-                            class="conversation-delete"
-                            title="Delete conversation"
-                            aria-label="Delete conversation"
-                        >&times;</button>
-                    </li>
+
+                <li class="conversation-item {{ 'active' if conv.id == active_conversation.id else '' }}"
+                    data-conversation-id="{{ conv.id }}">
+
+                    <button type="button" class="conversation-select" title="{{ conv.title }}">
+
+                        <span class="conversation-icon">▤</span>
+
+                        <span class="conversation-title">
+                            {{ conv.title }}
+                        </span>
+
+                    </button>
+
+                    <button type="button" class="conversation-delete" title="Delete conversation"
+                        aria-label="Delete conversation">
+
+                        &times;
+
+                    </button>
+
+                </li>
+
                 {% endfor %}
+
             </ul>
+
+            <div class="sidebar-footer">
+
+                <div class="sidebar-user">
+
+                    <div class="user-avatar">
+                        {{ (current_user.username or current_user.email)[0]|upper }}
+                    </div>
+
+                    <div class="user-details">
+                        <strong>Signed in as</strong>
+
+                        <span title="{{ current_user.email }}">
+                            {{ current_user.username or current_user.email }}
+                        </span>
+                    </div>
+
+                </div>
+
+                <a href="{{ url_for('profile') }}" class="logout-link">
+                    <span>👤</span>
+                    My Profile
+                </a>
+
+                {% if is_superadmin_workspace|default(false) %}
+
+                <a href="{{ workspace_back_url }}" class="logout-link">
+                    <span>←</span>
+                    Admin Dashboard
+                </a>
+
+                {% endif %}
+
+                <a href="{{ url_for('logout') }}" class="logout-link">
+                    <span>↪</span>
+                    Logout
+                </a>
+
+            </div>
+
         </aside>
 
-        <!-- Right chat panel holding header, messages, and input bar -->
-        <div class="chat-container">
-            <!-- Top header bar with title and Logout link -->
+
+        <!-- MAIN CHAT AREA -->
+        <main class="chat-container">
+
+            <!-- HEADER -->
             <header class="chat-header">
-                <h1>AI Assistant</h1>
-                <div class="header-actions">
-                    <a href="{{ url_for('logout') }}" class="logout-link">Logout</a>
+
+                <div class="header-title">
+
+                    {% if is_superadmin_workspace|default(false) %}
+
+                    <div class="workspace-label">
+                        SUPERADMIN SUPERVISION
+                    </div>
+
+                    <h1>Team Workspace</h1>
+
+                    <p class="team-name">
+                        Supervising: {{ team_name }}
+                    </p>
+
+                    {% else %}
+
+                    <div class="workspace-label">
+                        TEAM WORKSPACE
+                    </div>
+
+                    <h1>Shared AI Chat</h1>
+
+                    <p class="team-name">
+                        {{ team_name|default('Team Workspace', true) }}
+                    </p>
+
+                    {% endif %}
+
                 </div>
+
+                <div class="header-actions">
+
+                    <div class="online-indicator">
+                        <span class="online-dot"></span>
+
+                        {% if is_superadmin_workspace|default(false) %}
+                        Superadmin access
+                        {% else %}
+                        Shared workspace
+                        {% endif %}
+                    </div>
+
+                    <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Switch theme"
+                        title="Switch dark or light mode">
+
+                        <span class="theme-icon">☾</span>
+
+                    </button>
+
+                </div>
+
             </header>
 
-            <!-- Scrollable message area displaying saved messages or a welcome prompt -->
-            <main id="chat-messages" class="chat-messages" aria-live="polite">
-                {% if messages %}
-                    {% for msg in messages %}
-                        <div class="message {{ 'user-message' if msg.role == 'user' else 'ai-message' }}">{{ msg.content }}</div>
-                    {% endfor %}
-                {% else %}
-                    <div class="message ai-message">Hello! Ask me a question or tell me what you're working on.</div>
-                {% endif %}
-            </main>
 
-            <!-- Form with a multi-line text box and Send button (Enter sends, Shift+Enter adds a newline) -->
-            <form id="chat-form" class="chat-input-area">
-                <textarea
-                    id="message-input"
-                    rows="1"
-                    placeholder="Type your message... (Shift+Enter for new line)"
-                    required
-                ></textarea>
-                <button type="submit" id="send-button">Send</button>
-            </form>
-        </div>
+            <!-- SUPERVISION NOTICE -->
+            {% if is_superadmin_workspace|default(false) %}
+
+            <div class="workspace-supervision-banner"
+                style="margin: 12px 24px 0; padding: 12px 16px; border: 1px solid var(--border-color, #374151); border-radius: 10px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+
+                <div>
+                    <strong>Superadmin supervision mode</strong>
+                    <div style="margin-top: 4px; font-size: 13px; opacity: 0.8;">
+                        You are viewing the shared conversations of
+                        {{ team_name }}.
+                    </div>
+                </div>
+
+                <a href="{{ workspace_back_url }}" style="text-decoration: none; font-weight: 600;">
+                    ← Return to Admin Dashboard
+                </a>
+
+            </div>
+
+            {% endif %}
+
+
+            <!-- CHAT CONTENT -->
+            <section class="chat-content">
+
+                <div id="chat-messages" class="chat-messages" aria-live="polite">
+
+                    {% if messages %}
+
+                    {% for msg in messages %}
+
+                    <div class="message {{ 'user-message' if msg.role == 'user' else 'ai-message' }}">
+
+                        <div class="message-header">
+
+                            <div class="message-avatar">
+
+                                {% if msg.role == 'user' %}
+
+                                {{ message_users.get(msg.user_id, 'Team member')[0]|upper }}
+
+                                {% else %}
+
+                                ✦
+
+                                {% endif %}
+
+                            </div>
+
+                            <strong class="message-sender">
+
+                                {% if msg.role == 'user' %}
+
+                                {{ message_users.get(msg.user_id, 'Team member') }}
+
+                                {% else %}
+
+                                AI Assistant
+
+                                {% endif %}
+
+                            </strong>
+
+                        </div>
+
+                        <div class="message-content">
+                            {{ msg.content }}
+                        </div>
+
+                    </div>
+
+                    {% endfor %}
+
+                    {% else %}
+
+                    <div class="welcome-screen">
+
+                        <div class="welcome-icon">
+                            ✦
+                        </div>
+
+                        <h2>Welcome to your Team Workspace</h2>
+
+                        <p>
+                            Collaborate with your team and use AI
+                            to explore ideas, solve problems,
+                            and get work done.
+                        </p>
+
+                        <div class="welcome-note">
+
+                            {% if is_superadmin_workspace|default(false) %}
+
+                            You are supervising this team's shared workspace.
+
+                            {% else %}
+
+                            Messages are shared with members
+                            of your team.
+
+                            {% endif %}
+
+                        </div>
+
+                    </div>
+
+                    {% endif %}
+
+                </div>
+
+
+                <!-- MESSAGE INPUT -->
+                <div class="chat-input-wrapper">
+
+                    <form id="chat-form" class="chat-input-area">
+
+                        <textarea id="message-input" rows="1" placeholder="Message your AI assistant..."
+                            aria-label="Type your message" required></textarea>
+
+                        <button type="submit" id="send-button">
+                            <span>Send</span>
+                            <span class="send-icon">➤</span>
+                        </button>
+
+                    </form>
+
+                    <p class="input-disclaimer">
+                        AI responses may not always be accurate.
+                        Review important information.
+                    </p>
+
+                </div>
+
+            </section>
+
+        </main>
+
     </div>
 
-    <!-- Load marked.js for Markdown parsing and DOMPurify for HTML sanitization from jsDelivr CDN -->
+
+    <!-- MARKDOWN AND HTML SANITIZATION -->
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+
     <script src="https://cdn.jsdelivr.net/npm/dompurify/dist/purify.min.js"></script>
 
-    <!-- Link the frontend JavaScript served from Flask's static folder -->
+    <!-- APPLICATION JAVASCRIPT -->
     <script src="{{ url_for('static', filename='script.js') }}"></script>
+
 </body>
+
 </html>

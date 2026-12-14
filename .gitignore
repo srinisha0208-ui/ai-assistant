@@ -2,3 +2,5 @@ venv/
 .env
 __pycache__/
 *.pyc
+.env.local
+app_backup.py.py

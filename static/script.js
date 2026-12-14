@@ -1,4 +1,8 @@
-// Grab references to the shell, sidebar controls, chat form, textarea, and message container
+
+// ================================================
+// 1. GET HTML ELEMENTS
+// ================================================
+
 const appShell = document.getElementById("app-shell");
 const conversationList = document.getElementById("conversation-list");
 const newChatButton = document.getElementById("new-chat-button");
@@ -6,53 +10,135 @@ const chatForm = document.getElementById("chat-form");
 const messageInput = document.getElementById("message-input");
 const sendButton = document.getElementById("send-button");
 const chatMessages = document.getElementById("chat-messages");
+const themeToggle = document.getElementById("theme-toggle");
 
-// Track the currently active conversation ID from the server-rendered attribute
-let activeConversationId = Number(appShell.dataset.activeConversationId);
+let activeConversationId = Number(
+    appShell.dataset.activeConversationId
+);
 
-/**
- * Scroll the message container smoothly to the newest message at the bottom.
- */
+const currentUserEmail =
+    appShell.dataset.currentUserEmail || "Team member";
+
+const currentUserName =
+    appShell.dataset.currentUserName || currentUserEmail;
+
+
+// ================================================
+// 2. DARK MODE AND LIGHT MODE
+// ================================================
+
+function applyTheme(theme) {
+    if (theme === "light") {
+        appShell.dataset.theme = "light";
+    } else {
+        delete appShell.dataset.theme;
+    }
+
+    if (themeToggle) {
+        const icon = themeToggle.querySelector(".theme-icon");
+
+        if (icon) {
+            icon.textContent = theme === "light" ? "☀" : "☾";
+        }
+
+        themeToggle.setAttribute(
+            "aria-label",
+            theme === "light"
+                ? "Switch to dark mode"
+                : "Switch to light mode"
+        );
+
+        themeToggle.title =
+            theme === "light"
+                ? "Switch to dark mode"
+                : "Switch to light mode";
+    }
+}
+
+// Restore the previously selected theme.
+let savedTheme = "dark";
+
+try {
+    savedTheme = localStorage.getItem("team-workspace-theme") || "dark";
+} catch (error) {
+    savedTheme = "dark";
+}
+
+applyTheme(savedTheme);
+
+// Change theme when the user clicks the button.
+if (themeToggle) {
+    themeToggle.addEventListener("click", () => {
+        const currentTheme =
+            appShell.dataset.theme === "light" ? "light" : "dark";
+
+        const newTheme =
+            currentTheme === "dark" ? "light" : "dark";
+
+        applyTheme(newTheme);
+
+        try {
+            localStorage.setItem("team-workspace-theme", newTheme);
+        } catch (error) {
+            // The theme still works for the current page.
+        }
+    });
+}
+
+
+// ================================================
+// 3. SCROLL AND INPUT HELPERS
+// ================================================
+
 function scrollToBottom() {
     chatMessages.scrollTop = chatMessages.scrollHeight;
 }
 
-/**
- * Resize the message textarea to fit its content up to its CSS max-height.
- */
 function autoResizeInput() {
     messageInput.style.height = "auto";
-    messageInput.style.height = `${messageInput.scrollHeight}px`;
+
+    messageInput.style.height =
+        `${Math.min(messageInput.scrollHeight, 140)}px`;
 }
 
-/**
- * Copy a string to the clipboard, using a textarea fallback if needed.
- * @param {string} text - Code text to copy.
- */
+
+// ================================================
+// 4. COPY TEXT TO CLIPBOARD
+// ================================================
+
 async function copyTextToClipboard(text) {
     if (navigator.clipboard && window.isSecureContext) {
         await navigator.clipboard.writeText(text);
         return;
     }
+
     const tempTextarea = document.createElement("textarea");
+
     tempTextarea.value = text;
     tempTextarea.style.position = "fixed";
     tempTextarea.style.opacity = "0";
+
     document.body.appendChild(tempTextarea);
+
     tempTextarea.select();
     document.execCommand("copy");
+
     document.body.removeChild(tempTextarea);
 }
 
-/**
- * Wrap each <pre> code block inside a container and add a "Copy" button.
- * @param {HTMLElement} container - The message bubble element to enhance.
- */
+
+// ================================================
+// 5. CODE BLOCK COPY BUTTONS
+// ================================================
+
 function addCopyButtons(container) {
     const preBlocks = container.querySelectorAll("pre");
+
     preBlocks.forEach((pre) => {
-        // Avoid adding duplicate buttons if already wrapped
-        if (pre.parentElement && pre.parentElement.classList.contains("code-block-wrapper")) {
+        if (
+            pre.parentElement &&
+            pre.parentElement.classList.contains("code-block-wrapper")
+        ) {
             return;
         }
 
@@ -60,371 +146,754 @@ function addCopyButtons(container) {
         wrapper.className = "code-block-wrapper";
 
         const copyButton = document.createElement("button");
+
         copyButton.type = "button";
         copyButton.className = "copy-code-button";
         copyButton.textContent = "Copy";
 
         copyButton.addEventListener("click", async () => {
-            const codeEl = pre.querySelector("code");
-            const codeText = codeEl ? codeEl.textContent : pre.textContent;
+            const codeElement = pre.querySelector("code");
+
+            const codeText = codeElement
+                ? codeElement.textContent
+                : pre.textContent;
+
             try {
                 await copyTextToClipboard(codeText);
+
                 copyButton.textContent = "Copied!";
-                setTimeout(() => {
-                    copyButton.textContent = "Copy";
-                }, 1500);
-            } catch (err) {
+
+            } catch (error) {
                 copyButton.textContent = "Failed";
-                setTimeout(() => {
-                    copyButton.textContent = "Copy";
-                }, 1500);
             }
+
+            setTimeout(() => {
+                copyButton.textContent = "Copy";
+            }, 1500);
         });
 
-        // Insert the wrapper around <pre> so the Copy button stays fixed while code scrolls
         pre.parentNode.insertBefore(wrapper, pre);
+
         wrapper.appendChild(copyButton);
         wrapper.appendChild(pre);
     });
 }
 
-/**
- * Render an AI message's Markdown text safely using marked.js and DOMPurify.
- * @param {HTMLElement} element - Target AI message bubble.
- * @param {string} markdownText - Raw Markdown string from the AI.
- */
+
+// ================================================
+// 6. SAFE MARKDOWN RENDERING
+// ================================================
+
 function renderAiMessage(element, markdownText) {
-    if (typeof marked !== "undefined" && typeof DOMPurify !== "undefined") {
-        const rawHtml = marked.parse(markdownText, { breaks: true });
-        // Always sanitize rendered Markdown HTML before inserting with innerHTML
+    if (
+        typeof marked !== "undefined" &&
+        typeof DOMPurify !== "undefined"
+    ) {
+        const rawHtml = marked.parse(markdownText, {
+            breaks: true
+        });
+
         const cleanHtml = DOMPurify.sanitize(rawHtml);
+
         element.innerHTML = cleanHtml;
+
         addCopyButtons(element);
+
     } else {
-        // Safe plain-text fallback if CDN scripts could not be loaded
         element.textContent = markdownText;
     }
 }
 
-/**
- * Create a plain-text message bubble (used for user messages and "Thinking..."),
- * append it to the chat area, and scroll to the bottom.
- * @param {string} text - Plain text content to display.
- * @param {string} className - CSS class determining alignment and style.
- * @returns {HTMLDivElement} The newly created message element.
- */
-function addPlainMessage(text, className) {
+
+// ================================================
+// 7. CREATE MESSAGE ELEMENTS
+// ================================================
+
+function createMessageElement(text, className, sender) {
     const messageDiv = document.createElement("div");
+
     messageDiv.className = `message ${className}`;
-    // User messages must always remain plain text via textContent
-    messageDiv.textContent = text;
-    chatMessages.appendChild(messageDiv);
-    scrollToBottom();
+
+    const messageHeader = document.createElement("div");
+    messageHeader.className = "message-header";
+
+    const avatar = document.createElement("div");
+    avatar.className = "message-avatar";
+
+    const senderLabel = document.createElement("strong");
+    senderLabel.className = "message-sender";
+
+    if (className === "user-message") {
+        avatar.textContent = sender.charAt(0).toUpperCase();
+        senderLabel.textContent = sender;
+    } else {
+        avatar.textContent = "✦";
+        senderLabel.textContent = "AI Assistant";
+    }
+
+    const contentDiv = document.createElement("div");
+    contentDiv.className = "message-content";
+
+    messageHeader.appendChild(avatar);
+    messageHeader.appendChild(senderLabel);
+
+    messageDiv.appendChild(messageHeader);
+    messageDiv.appendChild(contentDiv);
+
+    if (className === "ai-message") {
+        renderAiMessage(contentDiv, text);
+    } else {
+        contentDiv.textContent = text;
+    }
+
     return messageDiv;
 }
 
-/**
- * Highlight the active conversation in the sidebar and update the URL query param.
- * @param {number} conversationId - Active conversation ID.
- */
-function setActiveSidebarItem(conversationId) {
-    activeConversationId = Number(conversationId);
-    appShell.dataset.activeConversationId = String(activeConversationId);
 
-    conversationList.querySelectorAll(".conversation-item").forEach((item) => {
-        const isMatch = Number(item.dataset.conversationId) === activeConversationId;
-        item.classList.toggle("active", isMatch);
-    });
+// ================================================
+// 8. ADD A MESSAGE TO THE CHAT
+// ================================================
 
-    window.history.replaceState(null, "", `/?conversation_id=${activeConversationId}`);
+function addPlainMessage(text, className, sender = null) {
+    const messageDiv = createMessageElement(
+        text,
+        className,
+        sender || "Team member"
+    );
+
+    chatMessages.appendChild(messageDiv);
+
+    scrollToBottom();
+
+    return messageDiv;
 }
 
-/**
- * Render a list of conversation messages into #chat-messages (or a welcome bubble if empty).
- * @param {Array<{role: string, content: string}>} messages - Messages to render.
- */
+
+// ================================================
+// 9. WELCOME SCREEN
+// ================================================
+
+function showWelcomeScreen() {
+    const welcome = document.createElement("div");
+
+    welcome.className = "welcome-screen";
+
+    const icon = document.createElement("div");
+    icon.className = "welcome-icon";
+    icon.textContent = "✦";
+
+    const heading = document.createElement("h2");
+    heading.textContent = "Welcome to your Team Workspace";
+
+    const description = document.createElement("p");
+
+    description.textContent =
+        "Collaborate with your team and use AI to explore ideas, solve problems, and get work done.";
+
+    const note = document.createElement("div");
+
+    note.className = "welcome-note";
+    note.textContent =
+        "Messages are shared with members of your team.";
+
+    welcome.appendChild(icon);
+    welcome.appendChild(heading);
+    welcome.appendChild(description);
+    welcome.appendChild(note);
+
+    chatMessages.appendChild(welcome);
+}
+
+
+// ================================================
+// 10. UPDATE ACTIVE CONVERSATION
+// ================================================
+
+function setActiveSidebarItem(conversationId) {
+    activeConversationId = Number(conversationId);
+
+    appShell.dataset.activeConversationId =
+        String(activeConversationId);
+
+    conversationList
+        .querySelectorAll(".conversation-item")
+        .forEach((item) => {
+
+            const isMatch =
+                Number(item.dataset.conversationId) ===
+                activeConversationId;
+
+            item.classList.toggle("active", isMatch);
+        });
+
+    window.history.replaceState(
+        null,
+        "",
+        `/?conversation_id=${activeConversationId}`
+    );
+}
+
+
+// ================================================
+// 11. LOAD CONVERSATION MESSAGES
+// ================================================
+
 function renderMessagesList(messages) {
     chatMessages.innerHTML = "";
+
     if (!messages || messages.length === 0) {
-        const welcome = addPlainMessage(
-            "Hello! Ask me a question or tell me what you're working on.",
-            "ai-message"
-        );
-        renderAiMessage(welcome, welcome.textContent);
+        showWelcomeScreen();
         return;
     }
 
     messages.forEach((msg) => {
         if (msg.role === "user") {
-            addPlainMessage(msg.content, "user-message");
+
+            addPlainMessage(
+                msg.content,
+                "user-message",
+                msg.sender || "Team member"
+            );
+
         } else {
-            const aiDiv = document.createElement("div");
-            aiDiv.className = "message ai-message";
-            renderAiMessage(aiDiv, msg.content);
-            chatMessages.appendChild(aiDiv);
+
+            const aiMessage = createMessageElement(
+                msg.content,
+                "ai-message",
+                "AI Assistant"
+            );
+
+            chatMessages.appendChild(aiMessage);
         }
     });
+
     scrollToBottom();
 }
 
-/**
- * Build a sidebar list item element for a conversation.
- * @param {number} id - Conversation ID.
- * @param {string} title - Conversation title.
- * @returns {HTMLLIElement} The constructed list item.
- */
+
+// ================================================
+// 12. CREATE SIDEBAR CONVERSATION ITEM
+// ================================================
+
 function createConversationListItem(id, title) {
     const li = document.createElement("li");
+
     li.className = "conversation-item";
     li.dataset.conversationId = String(id);
 
-    const selectBtn = document.createElement("button");
-    selectBtn.type = "button";
-    selectBtn.className = "conversation-select";
-    selectBtn.title = title;
-    selectBtn.textContent = title;
+    const selectButton = document.createElement("button");
 
-    const deleteBtn = document.createElement("button");
-    deleteBtn.type = "button";
-    deleteBtn.className = "conversation-delete";
-    deleteBtn.title = "Delete conversation";
-    deleteBtn.setAttribute("aria-label", "Delete conversation");
-    deleteBtn.textContent = "\u00d7";
+    selectButton.type = "button";
+    selectButton.className = "conversation-select";
+    selectButton.title = title;
 
-    li.appendChild(selectBtn);
-    li.appendChild(deleteBtn);
+    const icon = document.createElement("span");
+
+    icon.className = "conversation-icon";
+    icon.textContent = "▤";
+
+    const titleSpan = document.createElement("span");
+
+    titleSpan.className = "conversation-title";
+    titleSpan.textContent = title;
+
+    selectButton.appendChild(icon);
+    selectButton.appendChild(titleSpan);
+
+    const deleteButton = document.createElement("button");
+
+    deleteButton.type = "button";
+    deleteButton.className = "conversation-delete";
+    deleteButton.title = "Delete conversation";
+    deleteButton.setAttribute(
+        "aria-label",
+        "Delete conversation"
+    );
+
+    deleteButton.textContent = "\u00d7";
+
+    li.appendChild(selectButton);
+    li.appendChild(deleteButton);
+
     return li;
 }
 
-// Render Markdown and add Copy buttons for saved AI messages loaded on page open
-document.querySelectorAll("#chat-messages .ai-message").forEach((element) => {
-    renderAiMessage(element, element.textContent);
-});
+
+// ================================================
+// 13. RENDER SAVED AI MESSAGES ON PAGE LOAD
+// ================================================
+
+document
+    .querySelectorAll("#chat-messages .ai-message")
+    .forEach((element) => {
+
+        const contentDiv =
+            element.querySelector(".message-content") ||
+            element.querySelector(":scope > div");
+
+        if (contentDiv) {
+            renderAiMessage(
+                contentDiv,
+                contentDiv.textContent
+            );
+        }
+    });
+
 scrollToBottom();
 
-// Handle clicking a conversation or its delete button via event delegation on the sidebar list
+
+// ================================================
+// 14. CONVERSATION SWITCHING AND DELETION
+// ================================================
+
 conversationList.addEventListener("click", async (event) => {
-    const deleteBtn = event.target.closest(".conversation-delete");
-    const selectBtn = event.target.closest(".conversation-select");
-    const item = event.target.closest(".conversation-item");
+
+    const deleteButton =
+        event.target.closest(".conversation-delete");
+
+    const selectButton =
+        event.target.closest(".conversation-select");
+
+    const item =
+        event.target.closest(".conversation-item");
+
     if (!item) {
         return;
     }
 
-    const conversationId = Number(item.dataset.conversationId);
+    const conversationId =
+        Number(item.dataset.conversationId);
 
-    // Delete conversation after user confirmation
-    if (deleteBtn) {
+
+    // DELETE CONVERSATION
+
+    if (deleteButton) {
+
         const confirmed = window.confirm(
             "Delete this conversation? This cannot be undone."
         );
+
         if (!confirmed) {
             return;
         }
 
         try {
-            const response = await fetch(`/conversations/${conversationId}`, {
-                method: "DELETE",
-            });
+            const response = await fetch(
+                `/conversations/${conversationId}`,
+                {
+                    method: "DELETE"
+                }
+            );
+
             if (response.redirected) {
                 window.location.href = response.url;
                 return;
             }
+
             if (!response.ok) {
-                alert("Could not delete conversation. Please try again.");
+                alert(
+                    "Could not delete conversation. Please try again."
+                );
                 return;
             }
 
             if (conversationId === activeConversationId) {
-                // Reload "/" so the server picks the next newest conversation or creates a fresh one
+
                 window.location.href = "/";
+
             } else {
+
                 item.remove();
+
             }
+
         } catch (error) {
-            alert("Could not reach the server. Please try again.");
+
+            alert(
+                "Could not reach the server. Please try again."
+            );
+
         }
+
         return;
     }
 
-    // Load the clicked conversation's messages
-    if (selectBtn && conversationId !== activeConversationId) {
+
+    // SWITCH CONVERSATION
+
+    if (
+        selectButton &&
+        conversationId !== activeConversationId
+    ) {
+
         try {
-            const response = await fetch(`/conversations/${conversationId}`);
+            const response = await fetch(
+                `/conversations/${conversationId}`
+            );
+
             if (response.redirected) {
                 window.location.href = response.url;
                 return;
             }
+
             if (!response.ok) {
-                alert("Could not load conversation. Please try again.");
+                alert(
+                    "Could not load conversation. Please try again."
+                );
                 return;
             }
+
             const data = await response.json();
+
             setActiveSidebarItem(data.id);
+
             renderMessagesList(data.messages);
+
             messageInput.focus();
+
         } catch (error) {
-            alert("Could not reach the server. Please try again.");
+
+            alert(
+                "Could not reach the server. Please try again."
+            );
+
         }
     }
 });
 
-// Create a brand new conversation when the user clicks "+ New chat"
+
+// ================================================
+// 15. CREATE NEW CONVERSATION
+// ================================================
+
 newChatButton.addEventListener("click", async () => {
+
     newChatButton.disabled = true;
+
     try {
-        const response = await fetch("/conversations", {
-            method: "POST",
-        });
+        const response = await fetch(
+            "/conversations",
+            {
+                method: "POST"
+            }
+        );
+
         if (response.redirected) {
             window.location.href = response.url;
             return;
         }
+
         if (!response.ok) {
-            alert("Could not create a new chat. Please try again.");
+            alert(
+                "Could not create a new conversation. Please try again."
+            );
             return;
         }
 
         const data = await response.json();
-        const newItem = createConversationListItem(data.id, data.title);
+
+        const newItem = createConversationListItem(
+            data.id,
+            data.title
+        );
+
         conversationList.prepend(newItem);
+
         setActiveSidebarItem(data.id);
+
         renderMessagesList([]);
+
         messageInput.focus();
+
     } catch (error) {
-        alert("Could not reach the server. Please try again.");
+
+        alert(
+            "Could not reach the server. Please try again."
+        );
+
     } finally {
+
         newChatButton.disabled = false;
+
     }
 });
 
-// Auto-resize textarea as the user types
-messageInput.addEventListener("input", autoResizeInput);
 
-// Send on Enter; allow Shift+Enter to insert a newline
+// ================================================
+// 16. AUTO-RESIZE TEXTAREA
+// ================================================
+
+messageInput.addEventListener(
+    "input",
+    autoResizeInput
+);
+
+
+// ================================================
+// 17. ENTER TO SEND MESSAGE
+// ================================================
+
 messageInput.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+
+    if (
+        event.key === "Enter" &&
+        !event.shiftKey &&
+        !event.isComposing
+    ) {
+
         event.preventDefault();
+
         chatForm.requestSubmit();
     }
 });
 
-// Handle form submission when the user clicks Send or presses Enter
+
+// ================================================
+// 18. SEND MESSAGE AND RECEIVE AI RESPONSE
+// ================================================
+
 chatForm.addEventListener("submit", async (event) => {
+
     event.preventDefault();
 
     const userText = messageInput.value.trim();
+
     if (!userText) {
         return;
     }
 
-    // Check before sending whether this conversation has no user messages yet (to update its title)
     const isFirstUserMessage =
         chatMessages.querySelectorAll(".user-message").length === 0;
 
-    // Display the user's message as plain text immediately and reset the input box
-    addPlainMessage(userText, "user-message");
+
+    // DISPLAY USER MESSAGE USING USERNAME
+
+    addPlainMessage(
+        userText,
+        "user-message",
+        currentUserName
+    );
+
     messageInput.value = "";
+
     autoResizeInput();
 
-    // Disable input controls while the reply is streaming
+
+    // DISABLE INPUT WHILE AI IS RESPONDING
+
     messageInput.disabled = true;
     sendButton.disabled = true;
 
-    // Show a temporary "Thinking..." bubble on the AI side
-    const aiBubble = addPlainMessage("Thinking...", "ai-message thinking");
+
+    // CREATE AI RESPONSE BUBBLE
+
+    const aiMessageDiv = createMessageElement(
+        "",
+        "ai-message",
+        "AI Assistant"
+    );
+
+    aiMessageDiv.classList.add("thinking");
+
+    const aiBubble =
+        aiMessageDiv.querySelector(".message-content");
+
+    aiBubble.textContent = "Thinking...";
+
+    chatMessages.appendChild(aiMessageDiv);
+
+    scrollToBottom();
+
 
     try {
-        // Send the user's message and active conversation_id to the Flask /chat streaming endpoint
-        const response = await fetch("/chat", {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-                message: userText,
-                conversation_id: activeConversationId,
-            }),
-        });
 
-        // If the session expired and Flask redirected to /login, follow the redirect
+        // SEND REQUEST TO FLASK BACKEND
+
+        const response = await fetch(
+            "/chat",
+            {
+                method: "POST",
+
+                headers: {
+                    "Content-Type": "application/json"
+                },
+
+                body: JSON.stringify({
+                    message: userText,
+                    conversation_id: activeConversationId
+                })
+            }
+        );
+
+
+        // HANDLE LOGIN REDIRECT
+
         if (response.redirected) {
             window.location.href = response.url;
             return;
         }
 
-        if (!response.body) {
-            const fallbackText = await response.text();
-            aiBubble.classList.remove("thinking");
-            renderAiMessage(
-                aiBubble,
-                fallbackText || "Sorry, I didn't receive a valid response."
-            );
-            scrollToBottom();
+
+        // HANDLE SERVER ERRORS
+
+        if (!response.ok) {
+
+            const errorText = await response.text();
+
+            aiMessageDiv.classList.remove("thinking");
+
+            aiBubble.textContent =
+                errorText ||
+                "Sorry, something went wrong. Please try again.";
+
             return;
         }
 
-        // Read the streamed text response chunk by chunk with a ReadableStream reader and TextDecoder
+
+        if (!response.body) {
+
+            aiMessageDiv.classList.remove("thinking");
+
+            aiBubble.textContent =
+                "Sorry, I didn't receive a valid response.";
+
+            return;
+        }
+
+
+        // READ STREAMED AI RESPONSE
+
         const reader = response.body.getReader();
+
         const decoder = new TextDecoder();
+
         let accumulatedText = "";
 
         while (true) {
+
             const { value, done } = await reader.read();
+
             if (done) {
                 break;
             }
 
-            const chunkText = decoder.decode(value, { stream: true });
+            const chunkText = decoder.decode(
+                value,
+                { stream: true }
+            );
+
             if (chunkText) {
+
                 if (accumulatedText === "") {
-                    aiBubble.classList.remove("thinking");
+
+                    aiMessageDiv.classList.remove("thinking");
+
+                    aiBubble.textContent = "";
                 }
+
                 accumulatedText += chunkText;
-                renderAiMessage(aiBubble, accumulatedText);
+
+                renderAiMessage(
+                    aiBubble,
+                    accumulatedText
+                );
+
                 scrollToBottom();
             }
         }
 
-        // Flush any remaining buffered bytes from the TextDecoder
+
+        // FLUSH REMAINING STREAM DATA
+
         const remainingText = decoder.decode();
+
         if (remainingText) {
-            aiBubble.classList.remove("thinking");
+
+            aiMessageDiv.classList.remove("thinking");
+
             accumulatedText += remainingText;
-            renderAiMessage(aiBubble, accumulatedText);
+
+            renderAiMessage(
+                aiBubble,
+                accumulatedText
+            );
+
             scrollToBottom();
         }
 
+
+        // HANDLE EMPTY RESPONSE
+
         if (!accumulatedText) {
-            aiBubble.classList.remove("thinking");
-            aiBubble.textContent = "Sorry, I didn't receive a valid response.";
-        } else if (response.ok) {
-            // Keep the sidebar title and newest-first order in sync with the server
-            const activeItem = conversationList.querySelector(
-                `.conversation-item[data-conversation-id="${activeConversationId}"]`
-            );
-            if (activeItem) {
-                if (isFirstUserMessage) {
-                    const selectBtn = activeItem.querySelector(".conversation-select");
-                    const newTitle = userText.slice(0, 40);
-                    if (selectBtn) {
-                        selectBtn.textContent = newTitle;
-                        selectBtn.title = newTitle;
-                    }
-                }
-                conversationList.prepend(activeItem);
-            }
+
+            aiMessageDiv.classList.remove("thinking");
+
+            aiBubble.textContent =
+                "Sorry, I didn't receive a valid response.";
+
+            return;
         }
+
+
+        // UPDATE SIDEBAR TITLE
+
+        const activeItem = conversationList.querySelector(
+            `.conversation-item[data-conversation-id="${activeConversationId}"]`
+        );
+
+        if (activeItem) {
+
+            if (isFirstUserMessage) {
+
+                const selectButton =
+                    activeItem.querySelector(".conversation-select");
+
+                const titleSpan =
+                    activeItem.querySelector(".conversation-title");
+
+                const newTitle = userText.slice(0, 40);
+
+                if (titleSpan) {
+                    titleSpan.textContent = newTitle;
+                } else if (selectButton) {
+                    selectButton.textContent = newTitle;
+                }
+
+                if (selectButton) {
+                    selectButton.title = newTitle;
+                }
+            }
+
+            conversationList.prepend(activeItem);
+        }
+
     } catch (error) {
-        // Handle network or stream reading failures safely as plain text
-        aiBubble.classList.remove("thinking");
+
+        // HANDLE NETWORK OR STREAMING ERRORS
+
+        aiMessageDiv.classList.remove("thinking");
+
         aiBubble.textContent =
             "Sorry, could not reach the server. Please try again.";
+
     } finally {
-        // Re-enable the input box and Send button when streaming finishes or errors
+
+        // RE-ENABLE INPUT
+
         messageInput.disabled = false;
+
         sendButton.disabled = false;
+
         messageInput.focus();
+
         scrollToBottom();
     }
 });
+
+
+// ================================================
+// 19. INITIALIZE INPUT
+// ================================================
+
+autoResizeInput();
+messageInput.focus();
