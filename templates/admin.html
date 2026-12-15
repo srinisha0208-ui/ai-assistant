@@ -748,8 +748,6 @@
                         <button type="submit" class="activate">Reactivate Employee</button>
                     </form>
                     {% endif %}
-                    </form>
-                    {% endif %}
 
                     <div class="record-info">
                         <strong>Telegram Access:</strong>
@@ -774,20 +772,17 @@
                     {% endif %}
                 </div>
                 {% endfor %}
+                {% else %}
+                <div class="empty">No approved employees found.</div>
                 {% endif %}
-    </div>
-    {% endfor %}
-    {% else %}
-    <div class="empty">No approved employees found.</div>
-    {% endif %}
-    </section>
+            </section>
 
-    <footer class="footer-links">
-        <a href="{{ url_for('index') }}" class="back-link">← Back to Shared AI Chat</a>
-        <a href="{{ url_for('logout') }}" class="logout-link">Logout</a>
-    </footer>
+            <footer class="footer-links">
+                <a href="{{ url_for('index') }}" class="back-link">← Back to Shared AI Chat</a>
+                <a href="{{ url_for('logout') }}" class="logout-link">Logout</a>
+            </footer>
 
-    </main>
+        </main>
     </div>
 </body>
 
