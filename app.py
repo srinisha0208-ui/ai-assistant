@@ -4,6 +4,8 @@
 import os
 import re
 import secrets
+import json
+import urllib.request
 from datetime import datetime, timezone
 from functools import wraps
 from typing import TYPE_CHECKING, Any
@@ -1990,6 +1992,195 @@ def reactivate_member(user_id):
 
     return redirect(url_for("admin_dashboard"))
 
+
+# --------------------------------------------------
+# TELEGRAM BOT
+# --------------------------------------------------
+
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
+TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET")
+
+
+class TelegramLink(BaseModel):
+    """Connects a website user to a Telegram chat."""
+
+    __tablename__ = "telegram_links"
+
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id"), primary_key=True
+    )
+    chat_id = db.Column(db.BigInteger, unique=True)
+    link_code = db.Column(db.String(64), unique=True)
+
+
+with app.app_context():
+    db.create_all()
+
+
+def send_telegram(chat_id, text):
+    """Send a reply, split to fit Telegram's message limit."""
+
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+
+    for start in range(0, len(text), 4000):
+        body = json.dumps(
+            {"chat_id": chat_id, "text": text[start:start + 4000]}
+        ).encode()
+
+        req = urllib.request.Request(
+            url, data=body, headers={"Content-Type": "application/json"}
+        )
+
+        urllib.request.urlopen(req, timeout=15)
+
+
+@app.route("/telegram/link")
+@login_required
+def telegram_link():
+    """Give the logged-in user a one-time linking code."""
+
+    link = db.session.get(TelegramLink, current_user.id)
+
+    if link is None:
+        link = TelegramLink(user_id=current_user.id)
+        db.session.add(link)
+
+    link.link_code = secrets.token_urlsafe(16)
+    db.session.commit()
+
+    return Response(
+        f"Send this message to your Telegram bot:\n\n/start {link.link_code}",
+        mimetype="text/plain"
+    )
+
+
+def answer_telegram(chat_id, text):
+    """Work out the reply to one Telegram message."""
+
+    if text.startswith("/start"):
+        code = text[len("/start"):].strip()
+        link = (
+            TelegramLink.query.filter_by(link_code=code).first()
+            if code else None
+        )
+
+        if link is None:
+            return (
+                "Log in to the website, open /telegram/link "
+                "and send me the code shown there."
+            )
+
+        old = TelegramLink.query.filter_by(chat_id=chat_id).first()
+
+        if old:
+            old.chat_id = None
+            db.session.flush()
+
+        link.chat_id = chat_id
+        link.link_code = None
+        db.session.commit()
+
+        return "Your account is linked. Ask me anything!"
+
+    link = TelegramLink.query.filter_by(chat_id=chat_id).first()
+    user = db.session.get(User, link.user_id) if link else None
+    membership = get_active_membership(user.id) if user else None
+
+    if user is None or user.status != "approved" or membership is None:
+        return "Access denied. Link an approved team member account first."
+
+    if client is None:
+        return "The AI service is not configured."
+
+    conv = Conversation.query.filter_by(
+        user_id=user.id,
+        team_id=membership.team_id,
+        title="Telegram chat"
+    ).first()
+
+    if conv is None:
+        conv = Conversation(
+            user_id=user.id,
+            team_id=membership.team_id,
+            title="Telegram chat"
+        )
+        db.session.add(conv)
+        db.session.commit()
+
+    recent = (
+        Message.query
+        .filter_by(conversation_id=conv.id)
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(20)
+        .all()
+    )
+    recent.reverse()
+
+    chat_session = client.chats.create(
+        model=MODEL_NAME,
+        config=types.GenerateContentConfig(
+            system_instruction=SYSTEM_INSTRUCTION
+        ),
+        history=[
+            types.Content(
+                role=msg.role,
+                parts=[types.Part.from_text(text=msg.content)]
+            )
+            for msg in recent
+        ]
+    )
+
+    reply = (chat_session.send_message(text).text or "").strip()
+
+    if not reply:
+        return "I couldn't generate a response. Please try again."
+
+    for role, content in (("user", text), ("model", reply)):
+        db.session.add(Message(
+            user_id=user.id,
+            conversation_id=conv.id,
+            role=role,
+            content=content
+        ))
+
+    conv.updated_at = datetime.now(timezone.utc)
+    db.session.commit()
+
+    return reply
+
+
+@app.route("/telegram/webhook", methods=["POST"])
+def telegram_webhook():
+    """Receive messages from Telegram."""
+
+    received = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+
+    if not TELEGRAM_WEBHOOK_SECRET or not secrets.compare_digest(
+        received.encode(), TELEGRAM_WEBHOOK_SECRET.encode()
+    ):
+        abort(403)
+
+    data = request.get_json(silent=True) or {}
+    message = data.get("message") or {}
+    chat_info = message.get("chat") or {}
+    text = (message.get("text") or "").strip()
+
+    if chat_info.get("type") != "private" or not text:
+        return "", 200
+
+    try:
+        reply = answer_telegram(chat_info["id"], text)
+    except Exception:
+        db.session.rollback()
+        app.logger.exception("Telegram message failed")
+        reply = "Sorry, something went wrong. Please try again."
+
+    try:
+        send_telegram(chat_info["id"], reply)
+    except Exception:
+        app.logger.error("Could not send the Telegram reply")
+
+    return "", 200
 
 # --------------------------------------------------
 # RUN APPLICATION
