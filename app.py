@@ -2147,6 +2147,129 @@ def answer_telegram(chat_id, text):
 
     return reply
 
+class TelegramGroup(BaseModel):
+    """Connects a Telegram group to one team."""
+
+    __tablename__ = "telegram_groups"
+
+    chat_id = db.Column(db.BigInteger, primary_key=True)
+    team_id = db.Column(
+        db.Integer, db.ForeignKey("teams.id"), unique=True, nullable=False
+    )
+
+
+with app.app_context():
+    db.create_all()
+
+
+def answer_group(chat_id, sender_id, text):
+    """Reply to a command sent in a team group."""
+
+    first, _, rest = text.partition(" ")
+    command = first.split("@")[0]
+    rest = rest.strip()
+
+    if command not in ("/ask", "/linkteam"):
+        return None
+
+    link = TelegramLink.query.filter_by(chat_id=sender_id).first()
+    user = db.session.get(User, link.user_id) if link else None
+
+    if user is None or user.status != "approved":
+        return "Access denied. Link your account in a private chat with me."
+
+    if command == "/linkteam":
+        if not user.is_superadmin:
+            return "Only the superadmin can link a group."
+
+        team = Team.query.filter(
+            db.func.lower(Team.name) == rest.lower(),
+            Team.is_active.is_(True)
+        ).first()
+
+        if team is None:
+            return "Team not found. Use: /linkteam Team Alpha"
+
+        TelegramGroup.query.filter(
+            db.or_(
+                TelegramGroup.chat_id == chat_id,
+                TelegramGroup.team_id == team.id
+            )
+        ).delete()
+        db.session.add(TelegramGroup(chat_id=chat_id, team_id=team.id))
+        db.session.commit()
+
+        return f"This group is now linked to {team.name}."
+
+    group = db.session.get(TelegramGroup, chat_id)
+
+    if group is None:
+        return "This group is not linked to a team yet."
+
+    membership = get_active_membership(user.id)
+
+    if membership is None or membership.team_id != group.team_id:
+        return "Access denied. You are not a member of this team."
+
+    if not rest:
+        return "Use: /ask your question"
+
+    if client is None:
+        return "The AI service is not configured."
+
+    conv = Conversation.query.filter_by(
+        team_id=group.team_id, title="Telegram group chat"
+    ).first()
+
+    if conv is None:
+        conv = Conversation(
+            user_id=user.id,
+            team_id=group.team_id,
+            title="Telegram group chat"
+        )
+        db.session.add(conv)
+        db.session.commit()
+
+    recent = (
+        Message.query
+        .filter_by(conversation_id=conv.id)
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(20)
+        .all()
+    )
+    recent.reverse()
+
+    chat_session = client.chats.create(
+        model=MODEL_NAME,
+        config=types.GenerateContentConfig(
+            system_instruction=SYSTEM_INSTRUCTION
+        ),
+        history=[
+            types.Content(
+                role=msg.role,
+                parts=[types.Part.from_text(text=msg.content)]
+            )
+            for msg in recent
+        ]
+    )
+
+    reply = (chat_session.send_message(rest).text or "").strip()
+
+    if not reply:
+        return "I couldn't generate a response. Please try again."
+
+    for role, content in (("user", rest), ("model", reply)):
+        db.session.add(Message(
+            user_id=user.id,
+            conversation_id=conv.id,
+            role=role,
+            content=content
+        ))
+
+    conv.updated_at = datetime.now(timezone.utc)
+    db.session.commit()
+
+    return reply
 
 @app.route("/telegram/webhook", methods=["POST"])
 def telegram_webhook():
@@ -2163,21 +2286,27 @@ def telegram_webhook():
     message = data.get("message") or {}
     chat_info = message.get("chat") or {}
     text = (message.get("text") or "").strip()
+    chat_type = chat_info.get("type")
 
-    if chat_info.get("type") != "private" or not text:
+    if not text or chat_type not in ("private", "group", "supergroup"):
         return "", 200
 
     try:
-        reply = answer_telegram(chat_info["id"], text)
+        if chat_type == "private":
+            reply = answer_telegram(chat_info["id"], text)
+        else:
+            sender_id = (message.get("from") or {}).get("id")
+            reply = answer_group(chat_info["id"], sender_id, text)
     except Exception:
         db.session.rollback()
         app.logger.exception("Telegram message failed")
         reply = "Sorry, something went wrong. Please try again."
 
-    try:
-        send_telegram(chat_info["id"], reply)
-    except Exception:
-        app.logger.error("Could not send the Telegram reply")
+    if reply:
+        try:
+            send_telegram(chat_info["id"], reply)
+        except Exception:
+            app.logger.error("Could not send the Telegram reply")
 
     return "", 200
 
