@@ -2048,9 +2048,8 @@ def telegram_link():
     link.link_code = secrets.token_urlsafe(16)
     db.session.commit()
 
-    return Response(
-        f"Send this message to your Telegram bot:\n\n/start {link.link_code}",
-        mimetype="text/plain"
+    return redirect(
+        f"https://t.me/srinisha_ai_bot?start={link.link_code}"
     )
 
 

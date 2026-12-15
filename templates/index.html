@@ -104,6 +104,13 @@
                     My Profile
                 </a>
 
+                {% if not current_user.is_superadmin %}
+                <a href="{{ url_for('telegram_link') }}" target="_blank" rel="noopener" class="logout-link">
+                    <span>✈</span>
+                    Connect Telegram
+                </a>
+                {% endif %}
+
                 {% if is_superadmin_workspace|default(false) %}
 
                 <a href="{{ workspace_back_url }}" class="logout-link">
