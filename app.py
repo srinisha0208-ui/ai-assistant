@@ -1555,7 +1555,8 @@ def admin_dashboard():
         "admin.html",
         pending_users=pending_users,
         teams=teams,
-        member_data=member_data
+        member_data=member_data,
+        telegram_access_ids={a.user_id for a in TelegramAccess.query.all()}
     )
 
 
@@ -2000,6 +2001,11 @@ def reactivate_member(user_id):
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET")
 
+NO_TELEGRAM_ACCESS = (
+    "Telegram access is not enabled for your account. "
+    "Please contact the administrator."
+)
+
 
 class TelegramLink(BaseModel):
     """Connects a website user to a Telegram chat."""
@@ -2013,12 +2019,52 @@ class TelegramLink(BaseModel):
     link_code = db.Column(db.String(64), unique=True)
 
 
+class TelegramGroup(BaseModel):
+    """Connects a Telegram group to one team."""
+
+    __tablename__ = "telegram_groups"
+
+    chat_id = db.Column(db.BigInteger, primary_key=True)
+    team_id = db.Column(
+        db.Integer, db.ForeignKey("teams.id"), unique=True, nullable=False
+    )
+
+
+class TelegramAccess(BaseModel):
+    """Members the admin has allowed to use Telegram."""
+
+    __tablename__ = "telegram_access"
+
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id"), primary_key=True
+    )
+    granted_by = db.Column(db.Integer, db.ForeignKey("users.id"))
+    granted_at = db.Column(
+        db.DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False
+    )
+
+
 with app.app_context():
     db.create_all()
 
 
+def has_telegram_access(user):
+    """Superadmins always have access; members need admin approval."""
+
+    return (
+        user is not None
+        and (
+            user.is_superadmin
+            or db.session.get(TelegramAccess, user.id) is not None
+        )
+    )
+
+
 def send_telegram(chat_id, text):
     """Send a reply, split to fit Telegram's message limit."""
+
     # Remove Markdown bold stars and heading marks
     text = re.sub(r"(?<!\w)\*\*(?=\S)(.+?)(?<=\S)\*\*(?!\w)", r"\1", text)
     text = re.sub(r"(?m)^#{1,6}[ \t]+", "", text)
@@ -2042,6 +2088,13 @@ def send_telegram(chat_id, text):
 @login_required
 def telegram_link():
     """Give the logged-in user a one-time linking code."""
+
+    if not has_telegram_access(current_user):
+        return Response(
+            NO_TELEGRAM_ACCESS,
+            status=403,
+            mimetype="text/plain"
+        )
 
     link = db.session.get(TelegramLink, current_user.id)
 
@@ -2069,8 +2122,8 @@ def answer_telegram(chat_id, text):
 
         if link is None:
             return (
-                "Log in to the website, open /telegram/link "
-                "and send me the code shown there."
+                "Log in to the website and click Connect Telegram "
+                "to link your account."
             )
 
         old = TelegramLink.query.filter_by(chat_id=chat_id).first()
@@ -2091,6 +2144,9 @@ def answer_telegram(chat_id, text):
 
     if user is None or user.status != "approved" or membership is None:
         return "Access denied. Link an approved team member account first."
+
+    if not has_telegram_access(user):
+        return NO_TELEGRAM_ACCESS
 
     if client is None:
         return "The AI service is not configured."
@@ -2151,20 +2207,6 @@ def answer_telegram(chat_id, text):
 
     return reply
 
-class TelegramGroup(BaseModel):
-    """Connects a Telegram group to one team."""
-
-    __tablename__ = "telegram_groups"
-
-    chat_id = db.Column(db.BigInteger, primary_key=True)
-    team_id = db.Column(
-        db.Integer, db.ForeignKey("teams.id"), unique=True, nullable=False
-    )
-
-
-with app.app_context():
-    db.create_all()
-
 
 def answer_group(chat_id, sender_id, text):
     """Reply to a command sent in a team group."""
@@ -2214,6 +2256,9 @@ def answer_group(chat_id, sender_id, text):
 
     if membership is None or membership.team_id != group.team_id:
         return "Access denied. You are not a member of this team."
+
+    if not has_telegram_access(user):
+        return NO_TELEGRAM_ACCESS
 
     if not rest:
         return "Use: /ask your question"
@@ -2275,6 +2320,7 @@ def answer_group(chat_id, sender_id, text):
 
     return reply
 
+
 @app.route("/telegram/webhook", methods=["POST"])
 def telegram_webhook():
     """Receive messages from Telegram."""
@@ -2313,6 +2359,47 @@ def telegram_webhook():
             app.logger.error("Could not send the Telegram reply")
 
     return "", 200
+
+
+@app.route(
+    "/admin/users/<int:user_id>/telegram/grant",
+    methods=["POST"]
+)
+@login_required
+@superadmin_required
+def grant_telegram(user_id):
+
+    user = db.session.get(User, user_id)
+
+    if user is None or user.status != "approved" or user.is_superadmin:
+        abort(404)
+
+    if db.session.get(TelegramAccess, user.id) is None:
+        db.session.add(
+            TelegramAccess(user_id=user.id, granted_by=current_user.id)
+        )
+        db.session.commit()
+
+    flash("Telegram access enabled.", "success")
+    return redirect(url_for("admin_dashboard"))
+
+
+@app.route(
+    "/admin/users/<int:user_id>/telegram/revoke",
+    methods=["POST"]
+)
+@login_required
+@superadmin_required
+def revoke_telegram(user_id):
+
+    access = db.session.get(TelegramAccess, user_id)
+
+    if access is not None:
+        db.session.delete(access)
+        db.session.commit()
+
+    flash("Telegram access removed.", "success")
+    return redirect(url_for("admin_dashboard"))
 
 # --------------------------------------------------
 # RUN APPLICATION

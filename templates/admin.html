@@ -748,20 +748,46 @@
                         <button type="submit" class="activate">Reactivate Employee</button>
                     </form>
                     {% endif %}
+                    </form>
+                    {% endif %}
+
+                    <div class="record-info">
+                        <strong>Telegram Access:</strong>
+                        {% if item.user.id in telegram_access_ids %}
+                        <span class="status status-active">Enabled</span>
+                        {% else %}
+                        <span class="status status-inactive">Not enabled</span>
+                        {% endif %}
+                    </div>
+
+                    {% if item.user.id in telegram_access_ids %}
+                    <form method="POST" action="{{ url_for('revoke_telegram', user_id=item.user.id) }}"
+                        class="action-form">
+                        <button type="submit" class="deactivate">Remove Telegram Access</button>
+                    </form>
+                    {% else %}
+                    <form method="POST" action="{{ url_for('grant_telegram', user_id=item.user.id) }}"
+                        class="action-form">
+                        <button type="submit" class="approve">Enable Telegram Access</button>
+                    </form>
+                    {% endif %}
                     {% endif %}
                 </div>
                 {% endfor %}
-                {% else %}
-                <div class="empty">No approved employees found.</div>
                 {% endif %}
-            </section>
+    </div>
+    {% endfor %}
+    {% else %}
+    <div class="empty">No approved employees found.</div>
+    {% endif %}
+    </section>
 
-            <footer class="footer-links">
-                <a href="{{ url_for('index') }}" class="back-link">← Back to Shared AI Chat</a>
-                <a href="{{ url_for('logout') }}" class="logout-link">Logout</a>
-            </footer>
+    <footer class="footer-links">
+        <a href="{{ url_for('index') }}" class="back-link">← Back to Shared AI Chat</a>
+        <a href="{{ url_for('logout') }}" class="logout-link">Logout</a>
+    </footer>
 
-        </main>
+    </main>
     </div>
 </body>
 
