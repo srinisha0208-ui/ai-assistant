@@ -2019,6 +2019,10 @@ with app.app_context():
 
 def send_telegram(chat_id, text):
     """Send a reply, split to fit Telegram's message limit."""
+    # Remove Markdown bold stars and heading marks
+    text = re.sub(r"(?<!\w)\*\*(?=\S)(.+?)(?<=\S)\*\*(?!\w)", r"\1", text)
+    text = re.sub(r"(?m)^#{1,6}[ \t]+", "", text)
+    text = re.sub(r"\*([^*]+)\*", r"\1", text)
 
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
 
