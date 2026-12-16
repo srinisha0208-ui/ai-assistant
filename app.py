@@ -2217,8 +2217,9 @@ def telegram_link():
 
 
 
+
 def answer_telegram(chat_id, text):
-    """Handle a separate private AI conversation for each Telegram user."""
+    """Handle private Telegram AI conversations and share with enabled team members."""
 
     if text.startswith("/start"):
         code = text[len("/start"):].strip()
@@ -2272,23 +2273,22 @@ def answer_telegram(chat_id, text):
     if client is None:
         return "The AI service is not configured."
 
-    # A regular employee uses their assigned active team.
-    # A superadmin uses the first active team for private-chat storage.
     membership = get_active_membership(user.id)
 
     if membership:
         team_id = membership.team_id
     elif user.is_superadmin:
-        team = Team.query.filter_by(is_active=True).order_by(Team.id.asc()).first()
+        team = Team.query.filter_by(
+            is_active=True
+        ).order_by(Team.id.asc()).first()
 
         if team is None:
-            return "No active team is available for private-chat storage."
+            return "No active team is available."
 
         team_id = team.id
     else:
         return "You do not belong to an active team."
 
-    # Each user gets a separate private conversation.
     conv = Conversation.query.filter_by(
         user_id=user.id,
         team_id=team_id,
@@ -2343,9 +2343,30 @@ def answer_telegram(chat_id, text):
     conv.updated_at = datetime.now(timezone.utc)
     db.session.commit()
 
-    return reply
+    # Find all enabled members of this team.
+    recipients = get_team_telegram_recipients(team_id)
 
+    # Include the sender, who has already passed the access check.
+    if chat_id not in recipients:
+        recipients.append(chat_id)
 
+    private_message = (
+        f"Team AI conversation\n\n"
+        f"Question from {user.email}:\n{text}\n\n"
+        f"AI answer:\n{reply}"
+    )
+
+    # Send directly to each member's private Telegram chat.
+    for recipient_id in recipients:
+        try:
+            send_telegram(recipient_id, private_message)
+        except Exception:
+            app.logger.exception(
+                "Could not send private AI message to %s",
+                recipient_id
+            )
+
+    return None
 
 
 def answer_group(chat_id, sender_id, text):
