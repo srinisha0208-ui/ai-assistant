@@ -2062,23 +2062,34 @@ def has_telegram_access(user):
     )
 
 
-def send_telegram(chat_id, text):
-    """Send a reply, split to fit Telegram's message limit."""
 
-    # Remove Markdown bold stars and heading marks
-    text = re.sub(r"(?<!\w)\*\*(?=\S)(.+?)(?<=\S)\*\*(?!\w)", r"\1", text)
+def send_telegram(chat_id, text, reply_to_message_id=None):
+    """Send a Telegram reply connected to the original message."""
+
     text = re.sub(r"(?m)^#{1,6}[ \t]+", "", text)
     text = re.sub(r"\*([^*]+)\*", r"\1", text)
 
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
 
     for start in range(0, len(text), 4000):
-        body = json.dumps(
-            {"chat_id": chat_id, "text": text[start:start + 4000]}
-        ).encode()
+        payload = {
+            "chat_id": chat_id,
+            "text": text[start:start + 4000]
+        }
+
+        # Quote the original message in the first reply.
+        if reply_to_message_id is not None and start == 0:
+            payload["reply_parameters"] = {
+                "message_id": reply_to_message_id,
+                "allow_sending_without_reply": True
+            }
+
+        body = json.dumps(payload).encode()
 
         req = urllib.request.Request(
-            url, data=body, headers={"Content-Type": "application/json"}
+            url,
+            data=body,
+            headers={"Content-Type": "application/json"}
         )
 
         urllib.request.urlopen(req, timeout=15)
@@ -2110,11 +2121,13 @@ def telegram_link():
     )
 
 
+
 def answer_telegram(chat_id, text):
-    """Work out the reply to one Telegram message."""
+    """Handle a separate private AI conversation for each Telegram user."""
 
     if text.startswith("/start"):
         code = text[len("/start"):].strip()
+
         link = (
             TelegramLink.query.filter_by(link_code=code).first()
             if code else None
@@ -2126,12 +2139,20 @@ def answer_telegram(chat_id, text):
                 "to link your account."
             )
 
+        user = db.session.get(User, link.user_id)
+
+        if user is None or user.status != "approved":
+            return "Access denied. Your website account is not approved."
+
+        if not has_telegram_access(user):
+            return NO_TELEGRAM_ACCESS
+
         old = TelegramLink.query.filter_by(chat_id=chat_id).first()
 
         if old and old.user_id != link.user_id:
             return (
                 "This Telegram account is already linked to another "
-                "website account. Please use your own Telegram account."
+                "website account."
             )
 
         link.chat_id = chat_id
@@ -2141,12 +2162,14 @@ def answer_telegram(chat_id, text):
         return "Your account is linked. Ask me anything!"
 
     link = TelegramLink.query.filter_by(chat_id=chat_id).first()
-    user = db.session.get(User, link.user_id) if link else None
-    if not user.is_superadmin:
-        membership = get_active_membership(user.id)
 
-        if membership is None or membership.team_id != group.team_id:
-            return "Access denied. You are not a member of this team."
+    if link is None:
+        return "Please link your website account first using Connect Telegram."
+
+    user = db.session.get(User, link.user_id)
+
+    if user is None or user.status != "approved":
+        return "Access denied. Your website account is not approved."
 
     if not has_telegram_access(user):
         return NO_TELEGRAM_ACCESS
@@ -2154,17 +2177,34 @@ def answer_telegram(chat_id, text):
     if client is None:
         return "The AI service is not configured."
 
+    # A regular employee uses their assigned active team.
+    # A superadmin uses the first active team for private-chat storage.
+    membership = get_active_membership(user.id)
+
+    if membership:
+        team_id = membership.team_id
+    elif user.is_superadmin:
+        team = Team.query.filter_by(is_active=True).order_by(Team.id.asc()).first()
+
+        if team is None:
+            return "No active team is available for private-chat storage."
+
+        team_id = team.id
+    else:
+        return "You do not belong to an active team."
+
+    # Each user gets a separate private conversation.
     conv = Conversation.query.filter_by(
         user_id=user.id,
-        team_id=membership.team_id,
-        title="Telegram chat"
+        team_id=team_id,
+        title="Telegram private chat"
     ).first()
 
     if conv is None:
         conv = Conversation(
             user_id=user.id,
-            team_id=membership.team_id,
-            title="Telegram chat"
+            team_id=team_id,
+            title="Telegram private chat"
         )
         db.session.add(conv)
         db.session.commit()
@@ -2209,6 +2249,7 @@ def answer_telegram(chat_id, text):
     db.session.commit()
 
     return reply
+
 
 
 def answer_group(chat_id, sender_id, text):
@@ -2325,14 +2366,18 @@ def answer_group(chat_id, sender_id, text):
     return reply
 
 
+
 @app.route("/telegram/webhook", methods=["POST"])
 def telegram_webhook():
     """Receive messages from Telegram."""
 
-    received = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    received = request.headers.get(
+        "X-Telegram-Bot-Api-Secret-Token", ""
+    )
 
     if not TELEGRAM_WEBHOOK_SECRET or not secrets.compare_digest(
-        received.encode(), TELEGRAM_WEBHOOK_SECRET.encode()
+        received.encode(),
+        TELEGRAM_WEBHOOK_SECRET.encode()
     ):
         abort(403)
 
@@ -2345,12 +2390,21 @@ def telegram_webhook():
     if not text or chat_type not in ("private", "group", "supergroup"):
         return "", 200
 
+    # Reply to the original Telegram message.
+    reply_to_message_id = message.get("message_id")
+
     try:
         if chat_type == "private":
             reply = answer_telegram(chat_info["id"], text)
         else:
             sender_id = (message.get("from") or {}).get("id")
-            reply = answer_group(chat_info["id"], sender_id, text)
+
+            reply = answer_group(
+                chat_info["id"],
+                sender_id,
+                text
+            )
+
     except Exception:
         db.session.rollback()
         app.logger.exception("Telegram message failed")
@@ -2358,9 +2412,13 @@ def telegram_webhook():
 
     if reply:
         try:
-            send_telegram(chat_info["id"], reply)
+            send_telegram(
+                chat_info["id"],
+                reply,
+                reply_to_message_id=reply_to_message_id
+            )
         except Exception:
-            app.logger.error("Could not send the Telegram reply")
+            app.logger.exception("Could not send the Telegram reply")
 
     return "", 200
 
