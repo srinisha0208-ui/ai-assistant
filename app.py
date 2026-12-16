@@ -2142,10 +2142,11 @@ def answer_telegram(chat_id, text):
 
     link = TelegramLink.query.filter_by(chat_id=chat_id).first()
     user = db.session.get(User, link.user_id) if link else None
-    membership = get_active_membership(user.id) if user else None
+    if not user.is_superadmin:
+        membership = get_active_membership(user.id)
 
-    if user is None or user.status != "approved" or membership is None:
-        return "Access denied. Link an approved team member account first."
+        if membership is None or membership.team_id != group.team_id:
+            return "Access denied. You are not a member of this team."
 
     if not has_telegram_access(user):
         return NO_TELEGRAM_ACCESS
@@ -2254,10 +2255,11 @@ def answer_group(chat_id, sender_id, text):
     if group is None:
         return "This group is not linked to a team yet."
 
-    membership = get_active_membership(user.id)
+    if not user.is_superadmin:
+        membership = get_active_membership(user.id)
 
-    if membership is None or membership.team_id != group.team_id:
-        return "Access denied. You are not a member of this team."
+        if membership is None or membership.team_id != group.team_id:
+            return "Access denied. You are not a member of this team."
 
     if not has_telegram_access(user):
         return NO_TELEGRAM_ACCESS
