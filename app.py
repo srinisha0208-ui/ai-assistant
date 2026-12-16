@@ -2001,6 +2001,57 @@ def reactivate_member(user_id):
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET")
 
+
+def telegram_api(method, payload):
+    """Call the Telegram Bot API."""
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/{method}"
+
+    body = json.dumps(payload).encode()
+
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": "application/json"}
+    )
+
+    with urllib.request.urlopen(req, timeout=15) as response:
+        result = json.loads(response.read().decode())
+
+    if not result.get("ok"):
+        raise RuntimeError(result.get("description", "Telegram API error"))
+
+    return result.get("result")
+
+
+def register_telegram_commands():
+    """Register /ask as a private group command."""
+
+    telegram_api("setMyCommands", {
+        "commands": [
+            {
+                "command": "ask",
+                "description": "Ask AI privately",
+                "is_ephemeral": True
+            },
+            {
+                "command": "linkteam",
+                "description": "Link this group to a team"
+            }
+        ],
+        "scope": {
+            "type": "all_group_chats"
+        }
+    })
+
+
+if TELEGRAM_BOT_TOKEN:
+    try:
+        register_telegram_commands()
+        app.logger.info("Telegram commands registered.")
+    except Exception:
+        app.logger.exception("Could not register Telegram commands.")
+
+
 NO_TELEGRAM_ACCESS = (
     "Telegram access is not enabled for your account. "
     "Please contact the administrator."
@@ -2062,6 +2113,34 @@ def has_telegram_access(user):
     )
 
 
+def get_team_telegram_recipients(team_id):
+    """Get Telegram IDs of approved members with Telegram access."""
+
+    recipients = (
+        db.session.query(TelegramLink.chat_id)
+        .join(User, User.id == TelegramLink.user_id)
+        .join(
+            Membership,
+            Membership.user_id == User.id
+        )
+        .join(
+            TelegramAccess,
+            TelegramAccess.user_id == User.id
+        )
+        .filter(
+            Membership.team_id == team_id,
+            Membership.status == "active",
+            User.status == "approved",
+            User.is_superadmin.is_(False),
+            TelegramAccess.user_id == User.id,
+            TelegramLink.chat_id.isnot(None)
+        )
+        .all()
+    )
+
+    return [row.chat_id for row in recipients]
+
+
 
 def send_telegram(chat_id, text, reply_to_message_id=None):
     """Send a Telegram reply connected to the original message."""
@@ -2093,6 +2172,22 @@ def send_telegram(chat_id, text, reply_to_message_id=None):
         )
 
         urllib.request.urlopen(req, timeout=15)
+
+
+def send_ephemeral_telegram(chat_id, receiver_user_id, text):
+    """Send a message visible only to one group member."""
+
+    text = re.sub(r"(?m)^#{1,6}[ \t]+", "", text)
+    text = re.sub(r"\*([^*]+)\*", r"\1", text)
+
+    for start in range(0, len(text), 4000):
+        telegram_api("sendMessage", {
+            "chat_id": chat_id,
+            "text": text[start:start + 4000],
+            "ephemeral_message_parameters": {
+                "receiver_user_id": receiver_user_id
+            }
+        })
 
 
 @app.route("/telegram/link")
@@ -2252,8 +2347,9 @@ def answer_telegram(chat_id, text):
 
 
 
+
 def answer_group(chat_id, sender_id, text):
-    """Reply to a command sent in a team group."""
+    """Handle team group commands and privately share AI responses."""
 
     first, _, rest = text.partition(" ")
     command = first.split("@")[0]
@@ -2286,7 +2382,10 @@ def answer_group(chat_id, sender_id, text):
                 TelegramGroup.team_id == team.id
             )
         ).delete()
-        db.session.add(TelegramGroup(chat_id=chat_id, team_id=team.id))
+
+        db.session.add(
+            TelegramGroup(chat_id=chat_id, team_id=team.id)
+        )
         db.session.commit()
 
         return f"This group is now linked to {team.name}."
@@ -2312,7 +2411,8 @@ def answer_group(chat_id, sender_id, text):
         return "The AI service is not configured."
 
     conv = Conversation.query.filter_by(
-        team_id=group.team_id, title="Telegram group chat"
+        team_id=group.team_id,
+        title="Telegram group chat"
     ).first()
 
     if conv is None:
@@ -2363,7 +2463,37 @@ def answer_group(chat_id, sender_id, text):
     conv.updated_at = datetime.now(timezone.utc)
     db.session.commit()
 
-    return reply
+    # Get all approved team members who have Telegram access.
+    recipients = get_team_telegram_recipients(group.team_id)
+
+    # Include the sender if they are authorized.
+    if sender_id not in recipients:
+        recipients.append(sender_id)
+
+    private_message = (
+        f"Team AI conversation\n\n"
+        f"Question:\n{rest}\n\n"
+        f"AI answer:\n{reply}"
+    )
+
+    # Send privately to each enabled member.
+    for recipient_id in recipients:
+        try:
+            send_ephemeral_telegram(
+                chat_id,
+                recipient_id,
+                private_message
+            )
+        except Exception:
+            app.logger.exception(
+                "Could not send private Telegram response to %s",
+                recipient_id
+            )
+
+    # Important: Do not return the AI answer to the group webhook.
+    return None
+
+
 
 
 
@@ -2390,15 +2520,20 @@ def telegram_webhook():
     if not text or chat_type not in ("private", "group", "supergroup"):
         return "", 200
 
-    # Reply to the original Telegram message.
+    sender_id = (message.get("from") or {}).get("id")
     reply_to_message_id = message.get("message_id")
+
+    command = text.split()[0].split("@")[0]
+    is_group_ask = (
+        chat_type in ("group", "supergroup")
+        and command == "/ask"
+    )
 
     try:
         if chat_type == "private":
             reply = answer_telegram(chat_info["id"], text)
-        else:
-            sender_id = (message.get("from") or {}).get("id")
 
+        else:
             reply = answer_group(
                 chat_info["id"],
                 sender_id,
@@ -2412,15 +2547,27 @@ def telegram_webhook():
 
     if reply:
         try:
-            send_telegram(
-                chat_info["id"],
-                reply,
-                reply_to_message_id=reply_to_message_id
-            )
+            if is_group_ask and sender_id:
+                # Never send /ask replies publicly.
+                send_ephemeral_telegram(
+                    chat_info["id"],
+                    sender_id,
+                    reply
+                )
+
+            else:
+                # Private chats and /linkteam responses.
+                send_telegram(
+                    chat_info["id"],
+                    reply,
+                    reply_to_message_id=reply_to_message_id
+                )
+
         except Exception:
             app.logger.exception("Could not send the Telegram reply")
 
     return "", 200
+
 
 
 @app.route(
