@@ -2128,9 +2128,11 @@ def answer_telegram(chat_id, text):
 
         old = TelegramLink.query.filter_by(chat_id=chat_id).first()
 
-        if old:
-            old.chat_id = None
-            db.session.flush()
+        if old and old.user_id != link.user_id:
+            return (
+                "This Telegram account is already linked to another "
+                "website account. Please use your own Telegram account."
+            )
 
         link.chat_id = chat_id
         link.link_code = None
