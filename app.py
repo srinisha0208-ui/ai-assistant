@@ -2512,6 +2512,8 @@ def answer_group(chat_id, sender_id, text):
     )
 
     # Send ephemeral messages inside the group.
+    delivered = []
+
     for recipient_id in recipients:
         try:
             send_ephemeral_telegram(
@@ -2519,11 +2521,20 @@ def answer_group(chat_id, sender_id, text):
                 recipient_id,
                 private_message
             )
+            delivered.append(recipient_id)
         except Exception:
             app.logger.exception(
                 "Could not send ephemeral response to %s",
                 recipient_id
             )
+
+    # Confirm sharing to the sender.
+    if any(recipient_id != sender_id for recipient_id in delivered):
+        send_ephemeral_telegram(
+            chat_id,
+            sender_id,
+            "Your question has been shared with enabled members."
+        )
 
     return None
 
