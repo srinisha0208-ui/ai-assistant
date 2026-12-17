@@ -2484,7 +2484,7 @@ def answer_group(chat_id, sender_id, text):
     conv.updated_at = datetime.now(timezone.utc)
     db.session.commit()
 
-    # Get all approved team members who have Telegram access.
+        # Get all approved team members who have Telegram access.
     recipients = get_team_telegram_recipients(group.team_id)
 
     # Include the sender if they are authorized.
@@ -2499,19 +2499,21 @@ def answer_group(chat_id, sender_id, text):
         f"{reply}"
     )
 
-    # Send privately to each enabled member.
+    # Send ephemeral messages inside the group.
     for recipient_id in recipients:
         try:
-            send_telegram(recipient_id, private_message)
+            send_ephemeral_telegram(
+                chat_id,
+                recipient_id,
+                private_message
+            )
         except Exception:
             app.logger.exception(
-                "Could not send private Telegram response to %s",
+                "Could not send ephemeral response to %s",
                 recipient_id
             )
 
-    # Important: Do not return the AI answer to the group webhook.
     return None
-
 
 
 
