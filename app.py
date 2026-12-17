@@ -2500,15 +2500,12 @@ def answer_group(chat_id, sender_id, text):
     # Send privately to each enabled member.
     for recipient_id in recipients:
         try:
-            send_telegram(
-                recipient_id,
-                private_message
-            )
+            send_telegram(chat_id, private_message)
         except Exception:
             app.logger.exception(
                 "Could not send private Telegram response to %s",
-            recipient_id
-        )
+                recipient_id
+            )
 
     # Important: Do not return the AI answer to the group webhook.
     return None
