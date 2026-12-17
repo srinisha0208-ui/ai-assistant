@@ -2137,7 +2137,6 @@ def get_team_telegram_recipients(team_id):
     superadmins = (
         db.session.query(TelegramLink.chat_id)
         .join(User, User.id == TelegramLink.user_id)
-        .join(TelegramAccess, TelegramAccess.user_id == User.id)
         .filter(
             User.status == "approved",
             User.is_superadmin.is_(True),
