@@ -2344,12 +2344,6 @@ def answer_telegram(chat_id, text):
     db.session.commit()
 
     # Find all enabled members of this team.
-    recipients = get_team_telegram_recipients(team_id)
-
-    # Include the sender, who has already passed the access check.
-    if chat_id not in recipients:
-        recipients.append(chat_id)
-
     group_message = (
         f"Question from {user.username}:\n"
         f"{rest}\n\n"
@@ -2357,6 +2351,12 @@ def answer_telegram(chat_id, text):
         f"{reply}"
     )
 
+    try:
+        send_telegram(chat_id, group_message)
+    except Exception:
+        app.logger.exception("Could not send group AI response")
+
+    return None
     # Send directly to each member's private Telegram chat.
     for recipient_id in recipients:
         try:
@@ -2493,14 +2493,16 @@ def answer_group(chat_id, sender_id, text):
 
     private_message = (
         f"Team AI conversation\n\n"
-        f"Question:\n{rest}\n\n"
-        f"AI answer:\n{reply}"
+        f"Question from {user.username}:\n"
+        f"{rest}\n\n"
+        f"AI answer:\n"
+        f"{reply}"
     )
 
     # Send privately to each enabled member.
     for recipient_id in recipients:
         try:
-            send_telegram(chat_id, private_message)
+            send_telegram(recipient_id, private_message)
         except Exception:
             app.logger.exception(
                 "Could not send private Telegram response to %s",
