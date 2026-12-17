@@ -2113,32 +2113,45 @@ def has_telegram_access(user):
     )
 
 
-def get_team_telegram_recipients(team_id):
-    """Get Telegram IDs of approved members with Telegram access."""
 
-    recipients = (
+def get_team_telegram_recipients(team_id):
+    """Get approved team members and superadmins with Telegram access."""
+
+    # Get active, approved members of this team.
+    members = (
         db.session.query(TelegramLink.chat_id)
         .join(User, User.id == TelegramLink.user_id)
-        .join(
-            Membership,
-            Membership.user_id == User.id
-        )
-        .join(
-            TelegramAccess,
-            TelegramAccess.user_id == User.id
-        )
+        .join(Membership, Membership.user_id == User.id)
+        .join(TelegramAccess, TelegramAccess.user_id == User.id)
         .filter(
             Membership.team_id == team_id,
             Membership.status == "active",
             User.status == "approved",
             User.is_superadmin.is_(False),
-            TelegramAccess.user_id == User.id,
             TelegramLink.chat_id.isnot(None)
         )
         .all()
     )
 
-    return [row.chat_id for row in recipients]
+    # Get approved superadmins, even without an assigned team.
+    superadmins = (
+        db.session.query(TelegramLink.chat_id)
+        .join(User, User.id == TelegramLink.user_id)
+        .join(TelegramAccess, TelegramAccess.user_id == User.id)
+        .filter(
+            User.status == "approved",
+            User.is_superadmin.is_(True),
+            TelegramLink.chat_id.isnot(None)
+        )
+        .all()
+    )
+
+    # Combine recipients without duplicate Telegram IDs.
+    recipients = [
+        row.chat_id for row in members + superadmins
+    ]
+
+    return list(dict.fromkeys(recipients))
 
 
 
