@@ -2350,20 +2350,20 @@ def answer_telegram(chat_id, text):
     if chat_id not in recipients:
         recipients.append(chat_id)
 
-    private_message = (
-        f"Team AI conversation\n\n"
-        f"Question from {user.email}:\n{text}\n\n"
-        f"AI answer:\n{reply}"
+    group_message = (
+        f"Question from {user.username}:\n"
+        f"{rest}\n\n"
+        f"AI Assistant:\n"
+        f"{reply}"
     )
 
     # Send directly to each member's private Telegram chat.
     for recipient_id in recipients:
         try:
-            send_telegram(recipient_id, private_message)
+            send_telegram(chat_id, group_message)
         except Exception:
             app.logger.exception(
-                "Could not send private AI message to %s",
-                recipient_id
+                "Could not send group AI response"
             )
 
     return None
