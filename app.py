@@ -53,6 +53,7 @@ SYSTEM_INSTRUCTION = (
     "If someone asks your name, always reply:"
     "My name is Luna. I'm your AI voice assistant. How can I help you today?"
     "Never introduce yourself using another name."
+
 )
 
 # Render supplies production environment variables.
@@ -1542,10 +1543,15 @@ def voice_token():
                         ),
 
                         system_instruction=(
-                            "You are a multilingual voice assistant. "
-                            "Understand and respond naturally in English "
-                            "and Tamil. Reply in the same language as "
-                            "the user."
+                            "Your name is Luna. "
+                            "You are a friendly, helpful multilingual AI voice assistant. "
+                            "If someone asks your name, say: "
+                            "'My name is Luna. I'm your AI voice assistant. "
+                            "How can I help you today?' "
+                            "Always identify yourself as Luna. "
+                            "Never use another name for yourself. "
+                            "Understand and respond naturally in English and Tamil. "
+                            "Always reply in the same language as the user."
                         ),
                 ),
 
