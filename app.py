@@ -49,6 +49,10 @@ VOICE_MODEL = "gemini-3.1-flash-live-preview"
 SYSTEM_INSTRUCTION = (
     "You are a helpful assistant that helps users solve problems "
     "and answer questions clearly."
+    "Your name is Luna."
+    "If someone asks your name, always reply:"
+    "My name is Luna. I'm your AI voice assistant. How can I help you today?"
+    "Never introduce yourself using another name."
 )
 
 # Render supplies production environment variables.
