@@ -662,6 +662,10 @@ chatForm.addEventListener("submit", async (event) => {
         return;
     }
 
+    const sendByVoice = lastInputWasVoice;
+    lastInputWasVoice = false;
+    stopSpeaking();
+
     const isFirstUserMessage =
         chatMessages.querySelectorAll(".user-message").length === 0;
 
@@ -704,6 +708,7 @@ chatForm.addEventListener("submit", async (event) => {
 
     scrollToBottom();
 
+    let spoke = false;
 
     try {
 
@@ -834,6 +839,11 @@ chatForm.addEventListener("submit", async (event) => {
             return;
         }
 
+        if (sendByVoice || voiceMode) {
+            spoke = true;
+            speakText(accumulatedText, startListening);
+        }
+
 
         // UPDATE SIDEBAR TITLE
 
@@ -887,8 +897,582 @@ chatForm.addEventListener("submit", async (event) => {
         messageInput.focus();
 
         scrollToBottom();
+
+        // If voice mode is on and nothing was spoken (an error), listen again.
+        if (voiceMode && !spoke) {
+            startListening();
+        }
     }
 });
+
+
+// ================================================
+// 18B. GEMINI LIVE VOICE ASSISTANT
+// ================================================
+
+let lastInputWasVoice = false;
+let voiceMode = false;
+
+const micButton = document.getElementById("mic-button");
+
+// Full-screen voice interface
+const voiceScreen = document.getElementById("voice-screen");
+const voiceOrb = document.getElementById("voice-orb");
+const voiceStatus = document.getElementById("voice-status");
+
+const voiceMuteButton = document.getElementById("voice-mute-button");
+const voiceCloseButton = document.getElementById("voice-close-button");
+const voiceMenuButton = document.getElementById("voice-menu-button");
+const voiceSettingsButton = document.getElementById("voice-settings-button");
+
+let voiceMuted = false;
+
+function setVoiceScreenState(state, message) {
+    voiceScreen.classList.remove("listening", "speaking");
+    voiceScreen.classList.add(state);
+    voiceStatus.textContent = message;
+}
+
+function openVoiceScreen() {
+    voiceScreen.classList.add("active");
+    voiceScreen.setAttribute("aria-hidden", "false");
+    setVoiceScreenState("listening", "Connecting...");
+}
+
+function closeVoiceScreen() {
+    voiceScreen.classList.remove("active", "listening", "speaking");
+    voiceScreen.setAttribute("aria-hidden", "true");
+}
+
+let voiceSocket = null;
+let microphoneStream = null;
+let audioContext = null;
+let processor = null;
+let audioSource = null;
+
+let isVoiceConnected = false;
+let isMicrophoneActive = false;
+
+let nextAudioTime = 0;
+let activeAudioSources = [];
+
+const defaultPlaceholder = messageInput.placeholder;
+
+// ================================================
+// VOICE STATUS
+// ================================================
+
+function setVoiceStatus(message) {
+    messageInput.placeholder = message;
+
+    if (voiceStatus) {
+        voiceStatus.textContent = message;
+    }
+}
+
+// ================================================
+// STOP PLAYING AUDIO
+// ================================================
+
+function stopSpeaking() {
+    activeAudioSources.forEach((source) => {
+        try {
+            source.stop();
+        } catch (error) {
+            // Audio may already have stopped.
+        }
+    });
+
+    activeAudioSources = [];
+    nextAudioTime = 0;
+}
+
+// ================================================
+// CONVERT BASE64 TO AUDIO DATA
+// ================================================
+
+function base64ToBytes(base64) {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+
+    for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+    }
+
+    return bytes;
+}
+
+// ================================================
+// CONVERT AUDIO DATA TO BASE64
+// ================================================
+
+function bytesToBase64(bytes) {
+    let binary = "";
+
+    for (let i = 0; i < bytes.length; i++) {
+        binary += String.fromCharCode(bytes[i]);
+    }
+
+    return btoa(binary);
+}
+
+// ================================================
+// CONVERT FLOAT AUDIO TO PCM16
+// ================================================
+
+function convertToPCM16(floatData) {
+    const pcmData = new Int16Array(floatData.length);
+
+    for (let i = 0; i < floatData.length; i++) {
+        const sample = Math.max(-1, Math.min(1, floatData[i]));
+
+        pcmData[i] =
+            sample < 0
+                ? sample * 32768
+                : sample * 32767;
+    }
+
+    return pcmData;
+}
+
+
+// ================================================
+// CONNECT TO GEMINI LIVE
+// ================================================
+
+async function connectGeminiLive() {
+    try {
+        setVoiceStatus("Connecting to Gemini Live...");
+
+        const response = await fetch("/voice/token", {
+            method: "POST"
+        });
+
+        if (!response.ok) {
+            throw new Error("Could not create Gemini voice token.");
+        }
+
+        const tokenData = await response.json();
+
+        const socketUrl =
+            "wss://generativelanguage.googleapis.com/ws/" +
+            "google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained" +
+            "?access_token=" +
+            tokenData.token;
+        voiceSocket = new WebSocket(socketUrl);
+
+        voiceSocket.onopen = () => {
+            // The backend has already configured the Live session.
+            // Send the initial setup message required by the WebSocket.
+            voiceSocket.send(JSON.stringify({
+                setup: {
+                    model: `models/${tokenData.model}`
+                }
+            }));
+        };
+
+
+
+        voiceSocket.onmessage = async (event) => {
+            try {
+                let message = event.data;
+
+                // Convert Blob messages into text.
+                if (message instanceof Blob) {
+                    message = await message.text();
+                }
+
+                const data = JSON.parse(message);
+
+                if (data.setupComplete) {
+                    isVoiceConnected = true;
+                    setVoiceStatus("Connected. Start speaking...");
+                    startMicrophone();
+                }
+
+                if (data.error) {
+                    console.error("Gemini Live error:", data.error);
+                    setVoiceStatus("Gemini connection error.");
+                    stopVoiceMode();
+                    return;
+                }
+
+                handleGeminiMessage(data);
+
+            } catch (error) {
+                console.error("Gemini message parsing error:", error);
+            }
+        };
+
+
+        voiceSocket.onerror = (error) => {
+            console.error("Gemini WebSocket error:", error);
+            setVoiceStatus("Voice connection failed.");
+        };
+
+        voiceSocket.onclose = () => {
+            isVoiceConnected = false;
+
+            if (voiceMode) {
+                setVoiceStatus("Voice connection closed.");
+                stopVoiceMode();
+            }
+        };
+
+    } catch (error) {
+        console.error("Voice connection error:", error);
+        setVoiceStatus("Could not connect to Gemini Live.");
+        stopVoiceMode();
+    }
+}
+
+
+// ================================================
+// START MICROPHONE
+// ================================================
+
+async function startMicrophone() {
+    try {
+        microphoneStream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+                channelCount: 1,
+                echoCancellation: true,
+                noiseSuppression: true,
+                autoGainControl: true
+            }
+        });
+
+        audioContext = new AudioContext();
+
+        if (audioContext.state === "suspended") {
+            await audioContext.resume();
+        }
+
+        audioSource = audioContext.createMediaStreamSource(
+            microphoneStream
+        );
+
+        await audioContext.audioWorklet.addModule(
+            "/static/pcm-processor.js"
+        );
+
+        processor = new AudioWorkletNode(
+            audioContext,
+            "pcm-processor"
+        );
+
+        processor.port.onmessage = (event) => {
+            if (
+                !voiceMode ||
+                !isVoiceConnected ||
+                !voiceSocket ||
+                voiceSocket.readyState !== WebSocket.OPEN
+            ) {
+                return;
+            }
+
+            const inputData = event.data;
+
+            const targetLength = Math.floor(
+                inputData.length * 16000 / audioContext.sampleRate
+            );
+
+            const resampled = new Float32Array(targetLength);
+
+            for (let i = 0; i < targetLength; i++) {
+                const sourceIndex = Math.floor(
+                    i * audioContext.sampleRate / 16000
+                );
+
+                resampled[i] = inputData[sourceIndex] || 0;
+            }
+
+            const pcmData = convertToPCM16(resampled);
+
+            voiceSocket.send(JSON.stringify({
+                realtimeInput: {
+                    audio: {
+                        mimeType: "audio/pcm;rate=16000",
+                        data: bytesToBase64(
+                            new Uint8Array(pcmData.buffer)
+                        )
+                    }
+                }
+            }));
+        };
+
+
+        audioSource.connect(processor);
+        const muteNode = audioContext.createGain();
+        muteNode.gain.value = 0;
+
+        processor.connect(muteNode);
+        muteNode.connect(audioContext.destination);
+
+        isMicrophoneActive = true;
+
+        micButton.classList.add("listening");
+        setVoiceStatus("Listening... Speak now.");
+
+    } catch (error) {
+        console.error("Microphone error:", error);
+
+        setVoiceStatus(
+            "Microphone unavailable. Allow microphone access."
+        );
+
+        stopVoiceMode();
+    }
+}
+
+// Store the streaming AI response
+let liveAssistantText = "";
+let liveAssistantMessageElement = null;
+
+// ================================================
+// HANDLE GEMINI RESPONSE
+// ================================================
+
+
+function handleGeminiMessage(data) {
+    const serverContent = data.serverContent;
+
+    if (!serverContent) {
+        return;
+    }
+
+    // Play Gemini's generated audio.
+    const parts = serverContent.modelTurn?.parts || [];
+
+    parts.forEach((part) => {
+        if (part.inlineData?.data) {
+            playGeminiAudio(part.inlineData.data);
+        }
+    });
+
+    // Handle interruptions.
+    if (serverContent.interrupted) {
+        stopSpeaking();
+    }
+
+    // Return orb to listening state.
+    if (serverContent.turnComplete) {
+        liveAssistantText = "";
+        liveAssistantMessageElement = null;
+
+        setVoiceStatus("Listening... Speak whenever you're ready.");
+    }
+}
+
+
+// ================================================
+// PLAY GEMINI AUDIO
+// ================================================
+
+function playGeminiAudio(base64Audio) {
+    if (!audioContext) {
+        return;
+    }
+
+    const bytes = base64ToBytes(base64Audio);
+    const pcmData = new Int16Array(
+        bytes.buffer,
+        bytes.byteOffset,
+        Math.floor(bytes.byteLength / 2)
+    );
+
+    const audioBuffer = audioContext.createBuffer(
+        1,
+        pcmData.length,
+        24000
+    );
+
+    const channel = audioBuffer.getChannelData(0);
+
+    for (let i = 0; i < pcmData.length; i++) {
+        channel[i] = pcmData[i] / 32768;
+    }
+
+    const source = audioContext.createBufferSource();
+
+    source.buffer = audioBuffer;
+    source.connect(audioContext.destination);
+
+    const startTime = Math.max(
+        audioContext.currentTime,
+        nextAudioTime
+    );
+
+    source.start(startTime);
+
+    voiceScreen.classList.remove("listening");
+    voiceScreen.classList.add("speaking");
+    voiceStatus.textContent = "AI Assistant is speaking...";
+
+    nextAudioTime = startTime + audioBuffer.duration;
+
+    activeAudioSources.push(source);
+
+    source.onended = () => {
+        activeAudioSources = activeAudioSources.filter(
+            item => item !== source
+        );
+
+        if (activeAudioSources.length === 0 && voiceMode) {
+            setVoiceScreenState(
+                "listening",
+                "Listening... Speak whenever you're ready."
+            );
+        }
+    };
+}
+
+
+// ================================================
+// START LISTENING
+// ================================================
+
+function startListening() {
+    if (!voiceMode) {
+        return;
+    }
+
+    if (!isVoiceConnected) {
+        connectGeminiLive();
+    }
+}
+
+// ================================================
+// COMPATIBILITY WITH EXISTING CHAT CODE
+// ================================================
+
+function speakText(text, onDone) {
+    if (typeof onDone === "function") {
+        onDone();
+    }
+}
+
+// ================================================
+// STOP GEMINI LIVE VOICE MODE
+// ================================================
+
+function stopVoiceMode() {
+    voiceMode = false;
+    lastInputWasVoice = false;
+    isVoiceConnected = false;
+    isMicrophoneActive = false;
+
+    stopSpeaking();
+
+    if (processor) {
+        processor.disconnect();
+        processor = null;
+    }
+
+    if (audioSource) {
+        audioSource.disconnect();
+        audioSource = null;
+    }
+
+    if (microphoneStream) {
+        microphoneStream.getTracks().forEach((track) => {
+            track.stop();
+        });
+
+        microphoneStream = null;
+    }
+
+    if (audioContext) {
+        audioContext.close().catch(console.error);
+        audioContext = null;
+    }
+
+    if (voiceSocket) {
+        const socket = voiceSocket;
+        voiceSocket = null;
+
+        if (
+            socket.readyState === WebSocket.OPEN ||
+            socket.readyState === WebSocket.CONNECTING
+        ) {
+            socket.close();
+        }
+    }
+
+    if (micButton) {
+        micButton.classList.remove("listening");
+    }
+
+    messageInput.placeholder = defaultPlaceholder;
+}
+
+// ================================================
+// MIC BUTTON EVENT
+// ================================================
+
+if (micButton) {
+    micButton.addEventListener("click", () => {
+        if (voiceMode) {
+            stopVoiceMode();
+            closeVoiceScreen();
+            return;
+        }
+
+        voiceMode = true;
+        voiceMuted = false;
+
+        openVoiceScreen();
+
+        voiceMuteButton.textContent = "🎙";
+
+        micButton.classList.add("listening");
+
+        connectGeminiLive();
+    });
+}
+
+// MUTE AND UNMUTE
+voiceMuteButton.addEventListener("click", () => {
+    if (!microphoneStream) return;
+
+    voiceMuted = !voiceMuted;
+
+    microphoneStream.getAudioTracks().forEach(track => {
+        track.enabled = !voiceMuted;
+    });
+
+    voiceMuteButton.textContent = voiceMuted ? "🔇" : "🎙";
+
+    voiceStatus.textContent = voiceMuted
+        ? "Microphone muted"
+        : "Listening...";
+});
+
+// CLOSE VOICE MODE
+voiceCloseButton.addEventListener("click", () => {
+    stopVoiceMode();
+    closeVoiceScreen();
+});
+
+// MENU BUTTON
+voiceMenuButton.addEventListener("click", () => {
+    stopVoiceMode();
+    closeVoiceScreen();
+});
+
+// VOICE SETTINGS
+voiceSettingsButton.addEventListener("click", () => {
+    voiceStatus.textContent =
+        "You can speak in English or Tamil.";
+});
+// ================================================
+// CLEAN UP WHEN LEAVING THE PAGE
+// ================================================
+
+window.addEventListener("beforeunload", () => {
+    stopVoiceMode();
+});
+
 
 
 // ================================================
@@ -897,3 +1481,5 @@ chatForm.addEventListener("submit", async (event) => {
 
 autoResizeInput();
 messageInput.focus();
+
+

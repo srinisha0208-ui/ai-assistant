@@ -6,7 +6,7 @@ import re
 import secrets
 import json
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 from typing import TYPE_CHECKING, Any
 
@@ -44,6 +44,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 # --------------------------------------------------
 
 MODEL_NAME = "gemini-3.5-flash-lite"
+VOICE_MODEL = "gemini-3.1-flash-live-preview"
 
 SYSTEM_INSTRUCTION = (
     "You are a helpful assistant that helps users solve problems "
@@ -56,6 +57,13 @@ if os.getenv("APP_ENV") != "production":
 
 api_key = os.getenv("GEMINI_API_KEY")
 client = genai.Client(api_key=api_key) if api_key else None
+voice_client = (
+    genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(api_version="v1alpha")
+    )
+    if api_key else None
+)
 
 database_url = os.getenv("DATABASE_URL")
 
@@ -1491,6 +1499,69 @@ def chat():
         mimetype="text/plain"
     )
 
+# --------------------------------------------------
+# VOICE (GEMINI LIVE) TOKEN
+# --------------------------------------------------
+
+
+@app.route("/voice/token", methods=["POST"])
+@login_required
+@shared_chat_access_required
+def voice_token():
+    if voice_client is None:
+        return jsonify({
+            "error": "The voice service is not configured."
+        }), 500
+
+    now = datetime.now(timezone.utc)
+
+    try:
+        token = voice_client.auth_tokens.create(
+            config=types.CreateAuthTokenConfig(
+                uses=1,
+                expire_time=now + timedelta(minutes=30),
+                new_session_expire_time=now + timedelta(minutes=1),
+
+                live_connect_constraints=types.LiveConnectConstraints(
+                    model=VOICE_MODEL,
+                    config=types.LiveConnectConfig(
+                        response_modalities=["AUDIO"],
+                        input_audio_transcription=types.AudioTranscriptionConfig(),
+                        output_audio_transcription=types.AudioTranscriptionConfig(),
+
+                        speech_config=types.SpeechConfig(
+                            voice_config=types.VoiceConfig(
+                                prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                                    voice_name="Kore"
+                                )
+                            )
+                        ),
+
+                        system_instruction=(
+                            "You are a multilingual voice assistant. "
+                            "Understand and respond naturally in English "
+                            "and Tamil. Reply in the same language as "
+                            "the user."
+                        ),
+                ),
+
+                ),
+            )
+        )
+
+    except Exception:
+        app.logger.exception("Could not create voice token")
+
+        return jsonify({
+            "error": "Could not start voice session."
+        }), 500
+
+    return jsonify({
+        "token": token.name,
+        "model": VOICE_MODEL
+    })
+
+
 
 # --------------------------------------------------
 # SUPERADMIN DASHBOARD
@@ -2496,7 +2567,7 @@ def answer_group(chat_id, sender_id, text):
     conv.updated_at = datetime.now(timezone.utc)
     db.session.commit()
 
-        # Get all approved team members who have Telegram access.
+    # Get all approved team members who have Telegram access.
     recipients = get_team_telegram_recipients(group.team_id)
 
     # Include the sender if they are authorized.

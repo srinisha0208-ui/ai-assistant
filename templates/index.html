@@ -310,6 +310,9 @@
                         <textarea id="message-input" rows="1" placeholder="Message your AI assistant..."
                             aria-label="Type your message" required></textarea>
 
+                        <button type="button" id="mic-button" class="mic-button" aria-label="Speak your message"
+                            title="Speak your message">🎤</button>
+
                         <button type="submit" id="send-button">
                             <span>Send</span>
                             <span class="send-icon">➤</span>
@@ -330,6 +333,50 @@
 
     </div>
 
+    <!-- FULL SCREEN VOICE ASSISTANT -->
+    <div id="voice-screen" class="voice-screen" aria-hidden="true">
+
+        <div class="voice-topbar">
+            <button type="button" id="voice-menu-button" aria-label="Menu">
+                ☰
+            </button>
+
+            <button type="button" id="voice-settings-button" aria-label="Voice settings">
+                ☷
+            </button>
+        </div>
+
+        <div class="voice-center">
+            <div id="voice-orb" class="voice-orb">
+                <div class="wave-bars">
+                    <span></span>
+                    <span></span>
+                    <span></span>
+                    <span></span>
+                    <span></span>
+                    <span></span>
+                    <span></span>
+                    <span></span>
+                    <span></span>
+                </div>
+            </div>
+
+            <p id="voice-status">Connecting...</p>
+        </div>
+
+        <div class="voice-bottom">
+            <input type="text" id="voice-text-input" placeholder="Ask your AI assistant" aria-label="Type a message">
+
+            <button type="button" id="voice-mute-button" aria-label="Mute microphone">
+                🎙
+            </button>
+
+            <button type="button" id="voice-close-button" aria-label="Close voice mode">
+                ✕
+            </button>
+        </div>
+
+    </div>
 
     <!-- MARKDOWN AND HTML SANITIZATION -->
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
