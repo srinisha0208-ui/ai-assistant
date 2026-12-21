@@ -1228,20 +1228,78 @@ async function startMicrophone() {
 // Store the streaming AI response
 let liveAssistantText = "";
 let liveAssistantMessageElement = null;
+let liveUserText = "";
+let isSavingVoiceTurn = false;
+let voiceSavePromise = null;
 
 // ================================================
 // HANDLE GEMINI RESPONSE
 // ================================================
 
+async function saveVoiceTurnToHistory(userText, assistantText) {
+    if (isSavingVoiceTurn) return;
 
-function handleGeminiMessage(data) {
-    const serverContent = data.serverContent;
-
-    if (!serverContent) {
+    if (!activeConversationId) {
+        setVoiceStatus("Please open a conversation first.");
         return;
     }
 
-    // Play Gemini's generated audio.
+    isSavingVoiceTurn = true;
+
+    try {
+        const response = await fetch("/voice/save", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                conversation_id: activeConversationId,
+                user_text: userText,
+                assistant_text: assistantText
+            })
+        });
+
+        const result = await response.json();
+
+        if (!response.ok) {
+            throw new Error(result.error || "Could not save voice conversation.");
+        }
+
+        // Display the saved messages in the current chat
+        addPlainMessage(userText, "user-message", currentUserName);
+
+        const aiMessage = createMessageElement(
+            assistantText,
+            "ai-message",
+            "AI Assistant"
+        );
+
+        chatMessages.appendChild(aiMessage);
+        scrollToBottom();
+
+    } catch (error) {
+        console.error("Voice history save error:", error);
+        setVoiceStatus("Could not save voice conversation.");
+    } finally {
+        isSavingVoiceTurn = false;
+    }
+}
+
+function handleGeminiMessage(data) {
+    const serverContent = data.serverContent;
+    if (!serverContent) return;
+
+    // Collect the user's spoken words
+    if (serverContent.inputTranscription?.text) {
+        liveUserText += serverContent.inputTranscription.text;
+    }
+
+    // Collect Gemini's spoken response
+    if (serverContent.outputTranscription?.text) {
+        liveAssistantText += serverContent.outputTranscription.text;
+    }
+
+    // Play Gemini's audio response
     const parts = serverContent.modelTurn?.parts || [];
 
     parts.forEach((part) => {
@@ -1250,15 +1308,22 @@ function handleGeminiMessage(data) {
         }
     });
 
-    // Handle interruptions.
     if (serverContent.interrupted) {
         stopSpeaking();
     }
 
-    // Return orb to listening state.
+    // Save both transcriptions when the turn finishes
     if (serverContent.turnComplete) {
+        const userText = liveUserText.trim();
+        const assistantText = liveAssistantText.trim();
+
+        // Reset buffers for the next conversation turn
+        liveUserText = "";
         liveAssistantText = "";
-        liveAssistantMessageElement = null;
+
+        if (userText && assistantText) {
+            saveVoiceTurnToHistory(userText, assistantText);
+        }
 
         setVoiceStatus("Listening... Speak whenever you're ready.");
     }

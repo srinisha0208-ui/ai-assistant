@@ -1572,6 +1572,88 @@ def voice_token():
     })
 
 
+# --------------------------------------------------
+# SAVE GEMINI LIVE VOICE CONVERSATION
+# --------------------------------------------------
+
+@app.route("/voice/save", methods=["POST"])
+@login_required
+@shared_chat_access_required
+def save_voice_conversation():
+
+    data = request.get_json(silent=True) or {}
+
+    conversation_id = data.get("conversation_id")
+    user_text = (data.get("user_text") or "").strip()
+    assistant_text = (data.get("assistant_text") or "").strip()
+
+    try:
+        conversation_id = int(conversation_id)
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid conversation."}), 400
+
+    if not user_text or not assistant_text:
+        return jsonify({
+            "error": "Both voice messages are required."
+        }), 400
+
+    if len(user_text) > 20000 or len(assistant_text) > 20000:
+        return jsonify({
+            "error": "Voice messages are too long."
+        }), 400
+
+    team_id = get_shared_chat_team_id()
+
+    conversation = Conversation.query.filter_by(
+        id=conversation_id,
+        team_id=team_id
+    ).first()
+
+    if conversation is None:
+        return jsonify({
+            "error": "Conversation not found."
+        }), 404
+
+    try:
+        is_first_message = not Message.query.filter_by(
+            conversation_id=conversation_id
+        ).first()
+
+        db.session.add(
+            Message(
+                user_id=current_user.id,
+                conversation_id=conversation_id,
+                role="user",
+                content=user_text
+            )
+        )
+
+        db.session.add(
+            Message(
+                user_id=current_user.id,
+                conversation_id=conversation_id,
+                role="model",
+                content=assistant_text
+            )
+        )
+
+        if is_first_message:
+            conversation.title = user_text[:40]
+
+        conversation.updated_at = datetime.now(timezone.utc)
+
+        db.session.commit()
+
+        return jsonify({"ok": True})
+
+    except Exception:
+        db.session.rollback()
+        app.logger.exception("Could not save voice conversation")
+
+        return jsonify({
+            "error": "Could not save voice conversation."
+        }), 500
+
 
 # --------------------------------------------------
 # SUPERADMIN DASHBOARD
