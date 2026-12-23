@@ -2132,7 +2132,18 @@ def taskvox_webhook():
             "ok": True,
             "matched": False
         }), 200
-
+    # Avoid processing an already completed recipient again.
+    if recipient.status in ("completed", "failed"):
+        app.logger.info(
+            "Duplicate or repeated TaskVox result ignored. "
+            "Recipient ID: %s",
+            recipient.id
+        )
+        return jsonify({
+            "ok": True,
+            "matched": True,
+            "duplicate": True
+        }), 200
     # Process failed calls
     if event == "call.failed":
         recipient.status = "failed"
@@ -2190,31 +2201,6 @@ def taskvox_webhook():
         "status": recipient.status,
         "understood": recipient.understood
     }), 200
-
-@app.route("/admin/test-recipient-result/<int:recipient_id>", methods=["POST"])
-@login_required
-@superadmin_required
-def test_recipient_result(recipient_id):
-    recipient = db.session.get(AnnouncementRecipient, recipient_id)
-
-    if recipient is None:
-        return jsonify({"error": "Recipient not found"}), 404
-
-    payload = request.get_json(silent=True) or {}
-    answer = payload.get("understood")
-
-    if answer not in ("Yes", "No"):
-        return jsonify({"error": "Answer must be Yes or No"}), 400
-
-    recipient.understood = (answer == "Yes")
-    recipient.status = "completed"
-    db.session.commit()
-
-    return jsonify({
-        "ok": True,
-        "status": recipient.status,
-        "understood": answer
-    })
 
 # --------------------------------------------------
 # APPROVE REGISTRATION
