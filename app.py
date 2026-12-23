@@ -2050,19 +2050,21 @@ def delete_announcement(announcement_id):
     )
 
 
+
 # --------------------------------------------------
 # TASKVOX WEBHOOK
 # --------------------------------------------------
 
-
 @app.route("/taskvox/webhook", methods=["POST"])
 def taskvox_webhook():
+
     webhook_secret = os.getenv("TASKVOX_WEBHOOK_SECRET", "")
 
     if not webhook_secret:
         app.logger.error("TaskVox webhook secret is not configured.")
         return jsonify({"error": "Webhook not configured"}), 503
 
+    # Verify TaskVox signature
     raw_body = request.get_data()
     signature = request.headers.get("X-TaskVox-Signature", "")
 
@@ -2076,6 +2078,7 @@ def taskvox_webhook():
         app.logger.warning("Invalid TaskVox webhook signature.")
         return jsonify({"error": "Invalid signature"}), 401
 
+    # Parse JSON
     try:
         payload = json.loads(raw_body.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
@@ -2085,94 +2088,101 @@ def taskvox_webhook():
         return jsonify({"error": "Invalid JSON object"}), 400
 
     event = payload.get("event")
+
     app.logger.warning("TASKVOX EVENT RECEIVED: %s", event)
-    app.logger.info(
-        "TaskVox event received: %s",
-        event
-    )
+
+    # Connection verification event
     if event == "test":
         return jsonify({
             "ok": True,
             "message": "TaskVox webhook connection verified."
         }), 200
 
+    if event not in ("call.completed", "call.failed"):
+        app.logger.info("Ignoring unsupported TaskVox event: %s", event)
+        return jsonify({
+            "ok": True,
+            "ignored": True
+        }), 200
+
     data = payload.get("data")
 
     if not isinstance(data, dict):
         return jsonify({"error": "Invalid event data"}), 400
-    app.logger.info(
-        "TaskVox event received: %s | Data fields: %s",
-        event,
-        sorted(data.keys())
-    )
 
-    lead = data.get("lead")
-
-    collected = {}
-
-    if isinstance(lead, dict):
-        app.logger.info(
-            "TaskVox lead fields: %s",
-            sorted(lead.keys())
-    )
-
-    collected_data = lead.get("collected_fields")
-
-    if isinstance(collected_data, dict):
-        collected = collected_data
-
-        app.logger.info(
-            "TaskVox collected field names: %s",
-            sorted(collected.keys())
-        )
-
-    if event not in ("call.completed", "call.failed"):
-        app.logger.info("TaskVox event received: %s", event)
-        return jsonify({"ok": True, "ignored": True}), 200
-
+    # Read provider call ID
     call_id = data.get("call_id")
 
     if not isinstance(call_id, str) or not call_id.strip():
+        app.logger.warning("TaskVox event missing call ID.")
         return jsonify({"error": "Missing call ID"}), 400
 
+    call_id = call_id.strip()
+
+    # Match only an already-associated recipient.
     recipient = AnnouncementRecipient.query.filter_by(
         provider_call_id=call_id
     ).first()
 
     if recipient is None:
         app.logger.warning(
-            "No recipient matched TaskVox call ID: %s",
-            call_id
+            "No announcement recipient matched TaskVox call ID."
         )
-        return jsonify({"ok": True, "matched": False}), 200
+        return jsonify({
+            "ok": True,
+            "matched": False
+        }), 200
 
+    # Process failed calls
     if event == "call.failed":
         recipient.status = "failed"
+        recipient.understood = None
 
+    # Process completed calls
     elif event == "call.completed":
+
         recipient.status = "completed"
 
         lead = data.get("lead")
-        collected = (
-            lead.get("collected_fields", {})
-            if isinstance(lead, dict)
-            else {}
-        )
+        collected = {}
 
-        if not isinstance(collected, dict):
-            collected = {}
+        if isinstance(lead, dict):
+            collected_data = lead.get("collected_fields")
+
+            if isinstance(collected_data, dict):
+                collected = collected_data
 
         answer = collected.get("understood")
 
         if isinstance(answer, str):
-            answer = answer.strip().lower()
+            normalized_answer = answer.strip().lower()
 
-            if answer == "yes":
+            if normalized_answer == "yes":
                 recipient.understood = True
-            elif answer == "no":
+
+            elif normalized_answer == "no":
                 recipient.understood = False
 
-    db.session.commit()
+            else:
+                recipient.understood = None
+
+        else:
+            recipient.understood = None
+
+    try:
+        db.session.commit()
+
+    except Exception:
+        db.session.rollback()
+        app.logger.exception("TaskVox webhook database update failed.")
+        return jsonify({
+            "error": "Database update failed"
+        }), 500
+
+    app.logger.info(
+        "TaskVox recipient result updated. Recipient ID: %s",
+        recipient.id
+    )
 
     return jsonify({
         "ok": True,
@@ -2180,6 +2190,7 @@ def taskvox_webhook():
         "status": recipient.status,
         "understood": recipient.understood
     }), 200
+
 @app.route("/admin/test-recipient-result/<int:recipient_id>", methods=["POST"])
 @login_required
 @superadmin_required
