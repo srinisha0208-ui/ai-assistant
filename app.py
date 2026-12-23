@@ -2124,11 +2124,25 @@ def taskvox_webhook():
         elif event == "call.completed":
             recipient.status = "completed"
 
-            lead = data.get("lead") or {}
-            collected = lead.get("collected_fields") or {}
+            lead = data.get("lead")
+
+            if not isinstance(lead, dict):
+                lead = {}
+
+            collected = lead.get("collected_fields")
+
+            if not isinstance(collected, dict):
+                collected = {}
 
             answer = collected.get("understood")
 
+            if isinstance(answer, str):
+                answer = answer.strip().lower()
+
+                if answer == "yes":
+                    recipient.understood = True
+                elif answer == "no":
+                    recipient.understood = False
             if isinstance(answer, str):
                 answer = answer.strip().lower()
 
