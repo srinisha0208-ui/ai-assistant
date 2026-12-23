@@ -2095,6 +2095,27 @@ def taskvox_webhook():
 
     if not isinstance(data, dict):
         return jsonify({"error": "Invalid event data"}), 400
+    app.logger.info(
+        "TaskVox event received: %s | Data fields: %s",
+        event,
+        sorted(data.keys())
+    )
+
+    lead = data.get("lead")
+
+    if isinstance(lead, dict):
+        app.logger.info(
+            "TaskVox lead fields: %s",
+            sorted(lead.keys())
+    )
+
+    collected = lead.get("collected_fields")
+
+    if isinstance(collected, dict):
+        app.logger.info(
+            "TaskVox collected field names: %s",
+            sorted(collected.keys())
+        )
 
     if event not in ("call.completed", "call.failed"):
         app.logger.info("TaskVox event received: %s", event)
