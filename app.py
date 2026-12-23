@@ -2089,22 +2089,65 @@ def taskvox_webhook():
 
     event = payload.get("event")
 
-    # TaskVox dashboard test event.
+    # TaskVox dashboard test event
     if event == "test":
         return jsonify({
             "ok": True,
             "message": "TaskVox webhook connection verified."
         }), 200
 
-    # Other events will be connected to announcement records
-    # after the call ID mapping is implemented.
-    app.logger.info(
-        "TaskVox webhook received event: %s",
-        event
-    )
+    data = payload.get("data")
+
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid event data"}), 400
+
+    call_id = data.get("call_id")
+
+    if event in ("call.completed", "call.failed"):
+
+        if not call_id:
+            return jsonify({"error": "Missing call ID"}), 400
+
+        recipient = AnnouncementRecipient.query.filter_by(
+            provider_call_id=call_id
+        ).first()
+
+        if recipient is None:
+            app.logger.warning(
+                "No announcement recipient found for call ID."
+            )
+            return jsonify({"ok": True, "matched": False}), 200
+
+        if event == "call.failed":
+            recipient.status = "failed"
+
+        elif event == "call.completed":
+            recipient.status = "completed"
+
+            lead = data.get("lead") or {}
+            collected = lead.get("collected_fields") or {}
+
+            answer = collected.get("understood")
+
+            if isinstance(answer, str):
+                answer = answer.strip().lower()
+
+                if answer == "yes":
+                    recipient.understood = True
+                elif answer == "no":
+                    recipient.understood = False
+
+        db.session.commit()
+
+        return jsonify({
+            "ok": True,
+            "matched": True,
+            "status": recipient.status
+        }), 200
+
+    app.logger.info("TaskVox event received: %s", event)
 
     return jsonify({"ok": True}), 200
-
 @app.route("/admin/test-recipient-result/<int:recipient_id>", methods=["POST"])
 @login_required
 @superadmin_required
