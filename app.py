@@ -2108,15 +2108,19 @@ def taskvox_webhook():
 
     lead = data.get("lead")
 
+    collected = {}
+
     if isinstance(lead, dict):
         app.logger.info(
             "TaskVox lead fields: %s",
             sorted(lead.keys())
     )
 
-    collected = lead.get("collected_fields")
+    collected_data = lead.get("collected_fields")
 
-    if isinstance(collected, dict):
+    if isinstance(collected_data, dict):
+        collected = collected_data
+
         app.logger.info(
             "TaskVox collected field names: %s",
             sorted(collected.keys())
