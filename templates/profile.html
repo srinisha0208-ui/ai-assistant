@@ -195,6 +195,30 @@
                 </p>
             </div>
 
+            <div class="field">
+                <label for="phone">Phone Number</label>
+
+                <input type="tel" id="phone" name="phone" value="{{ current_user.phone or '' }}"
+                    placeholder="+919876543210" pattern="\+?[0-9]{10,15}">
+
+                <p class="hint">
+                    Enter your number with country code, for example +919876543210.
+                    This number can be used for team announcement calls.
+                </p>
+            </div>
+
+            <div class="field">
+                <label>
+                    <input type="checkbox" name="call_consent" value="yes" {% if current_user.call_consent %}checked{%
+                        endif %} style="width: auto; margin-right: 8px;">
+                    I agree to receive automated AI voice calls for team announcements.
+                </label>
+
+                <p class="hint">
+                    This is optional. You can withdraw your permission by unchecking this box.
+                </p>
+            </div>
+
             <button type="submit">
                 Save Changes
             </button>

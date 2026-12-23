@@ -6,6 +6,8 @@ import re
 import secrets
 import json
 import urllib.request
+import hmac
+import hashlib
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from typing import TYPE_CHECKING, Any
@@ -175,6 +177,17 @@ class User(UserMixin, BaseModel):
     email = db.Column(
         db.String(255),
         unique=True,
+        nullable=False
+    )
+
+    phone = db.Column(
+        db.String(20),
+        nullable=True
+    )
+
+    call_consent = db.Column(
+        db.Boolean,
+        default=False,
         nullable=False
     )
 
@@ -403,6 +416,111 @@ class Message(BaseModel):
         default=lambda: datetime.now(timezone.utc),
         nullable=False
     )
+
+
+class Announcement(BaseModel):
+    """Stores an announcement created for a team."""
+
+    __tablename__ = "announcements"
+
+    id = db.Column(db.Integer, primary_key=True)
+
+    team_id = db.Column(
+        db.Integer,
+        db.ForeignKey("teams.id"),
+        nullable=False,
+        index=True
+    )
+
+    created_by = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id"),
+        nullable=False
+    )
+
+    message = db.Column(
+        db.Text,
+        nullable=False
+    )
+
+    status = db.Column(
+        db.String(20),
+        nullable=False,
+        default="draft"
+    )
+
+    created_at = db.Column(
+        db.DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False
+    )
+
+    recipients = db.relationship(
+        "AnnouncementRecipient",
+        backref="announcement",
+        cascade="all, delete-orphan",
+        lazy=True
+    )
+
+
+class AnnouncementRecipient(BaseModel):
+    """Stores the announcement result for each team member."""
+
+    __tablename__ = "announcement_recipients"
+
+    __table_args__ = (
+        db.UniqueConstraint(
+            "announcement_id",
+            "user_id",
+            name="uq_announcement_recipient"
+        ),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+
+    announcement_id = db.Column(
+        db.Integer,
+        db.ForeignKey("announcements.id"),
+        nullable=False,
+        index=True
+    )
+
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id"),
+        nullable=False,
+        index=True
+    )
+
+    status = db.Column(
+        db.String(30),
+        nullable=False,
+        default="pending"
+    )
+
+    understood = db.Column(
+        db.Boolean,
+        nullable=True
+    )
+
+    provider_call_id = db.Column(
+        db.String(100),
+        nullable=True
+    )
+
+    created_at = db.Column(
+        db.DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False
+    )
+
+    updated_at = db.Column(
+        db.DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False
+    )
+
 
 
 # Create missing tables.
@@ -855,23 +973,38 @@ def logout():
 # EMPLOYEE PROFILE
 # --------------------------------------------------
 
+
 @app.route("/profile", methods=["GET", "POST"])
 @login_required
 def profile():
     if request.method == "POST":
         username = (request.form.get("username") or "").strip()
+        phone = (request.form.get("phone") or "").strip()
+        call_consent = request.form.get("call_consent") == "yes"
 
         if len(username) < 2 or len(username) > 80:
             flash("Username must be between 2 and 80 characters.", "error")
             return render_template("profile.html")
 
+        if phone and not re.fullmatch(r"\+?[0-9]{10,15}", phone):
+            flash("Enter a valid phone number.", "error")
+            return render_template("profile.html")
+
+        if call_consent and not phone:
+            flash("Enter your phone number before enabling call permission.", "error")
+            return render_template("profile.html")
+
         current_user.username = username
+        current_user.phone = phone or None
+        current_user.call_consent = call_consent
+
         db.session.commit()
 
-        flash("Username updated successfully.", "success")
+        flash("Profile updated successfully.", "success")
         return redirect(url_for("profile"))
 
     return render_template("profile.html")
+
 
 
 # --------------------------------------------------
@@ -1721,6 +1854,254 @@ def admin_dashboard():
         member_data=member_data,
         telegram_access_ids={a.user_id for a in TelegramAccess.query.all()}
     )
+
+
+
+# --------------------------------------------------
+# ANNOUNCEMENT DASHBOARD
+# --------------------------------------------------
+
+@app.route("/admin/announcements", methods=["GET", "POST"])
+@login_required
+@superadmin_required
+def announcement_dashboard():
+
+    teams = Team.query.filter_by(
+        is_active=True
+    ).order_by(Team.name.asc()).all()
+
+    selected_team_id = request.args.get(
+        "team_id",
+        type=int
+    )
+
+    if request.method == "POST":
+
+        selected_team_id = request.form.get(
+            "team_id",
+            type=int
+        )
+
+        message = (
+            request.form.get("message") or ""
+        ).strip()
+
+        team = db.session.get(Team, selected_team_id)
+
+        if team is None or not team.is_active:
+            flash("Please select a valid active team.", "error")
+            return redirect(url_for("announcement_dashboard"))
+
+        if not message or len(message) > 2000:
+            flash("Announcement must contain 1–2000 characters.", "error")
+            return redirect(
+                url_for(
+                    "announcement_dashboard",
+                    team_id=team.id
+                )
+            )
+
+        # Only approved members who have explicitly enabled
+        # announcement-call consent are eligible.
+        eligible_members = (
+            User.query
+            .join(Membership, Membership.user_id == User.id)
+            .filter(
+                Membership.team_id == team.id,
+                Membership.status == "active",
+                User.status == "approved",
+                User.is_superadmin.is_(False),
+                User.call_consent.is_(True),
+                User.phone.isnot(None)
+            )
+            .all()
+        )
+
+
+
+        announcement = Announcement(
+            team_id=team.id,
+            created_by=current_user.id,
+            message=message,
+            status="draft"
+        )
+
+        db.session.add(announcement)
+        db.session.flush()
+
+        for member in eligible_members:
+            db.session.add(
+                AnnouncementRecipient(
+                    announcement_id=announcement.id,
+                    user_id=member.id,
+                    status="pending"
+                )
+            )
+
+        db.session.commit()
+
+        flash(
+            "Announcement draft created successfully. No calls were made.",
+            "success"
+        )
+
+        return redirect(
+            url_for(
+                "announcement_dashboard",
+                team_id=team.id
+            )
+        )
+
+    selected_team = (
+        db.session.get(Team, selected_team_id)
+        if selected_team_id else None
+    )
+
+    eligible_members = []
+
+    if selected_team and selected_team.is_active:
+        eligible_members = (
+            User.query
+            .join(Membership, Membership.user_id == User.id)
+            .filter(
+                Membership.team_id == selected_team.id,
+                Membership.status == "active",
+                User.status == "approved",
+                User.is_superadmin.is_(False),
+                User.call_consent.is_(True),
+                User.phone.isnot(None)
+            )
+            .order_by(User.username.asc())
+            .all()
+        )
+
+    announcements = []
+
+    if selected_team:
+        announcements = (
+            Announcement.query
+            .filter_by(team_id=selected_team.id)
+            .order_by(Announcement.created_at.desc())
+            .all()
+        )
+
+    return render_template(
+        "announcements.html",
+        teams=teams,
+        selected_team=selected_team,
+        eligible_members=eligible_members,
+        announcements=announcements
+    )
+
+
+@app.route("/admin/announcements/<int:announcement_id>")
+@login_required
+@superadmin_required
+def announcement_details(announcement_id):
+    announcement = db.get_or_404(
+        Announcement,
+        announcement_id
+    )
+
+    team = db.session.get(Team, announcement.team_id)
+
+    return render_template(
+        "announcement_details.html",
+        announcement=announcement,
+        team=team
+    )
+
+@app.route(
+    "/admin/announcements/<int:announcement_id>/delete",
+    methods=["POST"]
+)
+@login_required
+@superadmin_required
+def delete_announcement(announcement_id):
+    announcement = db.get_or_404(
+        Announcement,
+        announcement_id
+    )
+
+    if announcement.status != "draft":
+        flash("Only draft announcements can be deleted.", "error")
+        return redirect(
+            url_for(
+                "announcement_dashboard",
+                team_id=announcement.team_id
+            )
+        )
+
+    team_id = announcement.team_id
+
+    AnnouncementRecipient.query.filter_by(
+        announcement_id=announcement.id
+    ).delete(synchronize_session=False)
+
+    db.session.delete(announcement)
+    db.session.commit()
+
+    flash("Announcement draft deleted successfully.", "success")
+
+    return redirect(
+        url_for("announcement_dashboard", team_id=team_id)
+    )
+
+
+# --------------------------------------------------
+# TASKVOX WEBHOOK
+# --------------------------------------------------
+
+@app.route("/taskvox/webhook", methods=["POST"])
+def taskvox_webhook():
+
+    webhook_secret = os.getenv("TASKVOX_WEBHOOK_SECRET", "")
+
+    if not webhook_secret:
+        app.logger.error("TaskVox webhook secret is not configured.")
+        return jsonify({"error": "Webhook not configured"}), 503
+
+    raw_body = request.get_data()
+
+    signature = request.headers.get(
+        "X-TaskVox-Signature", ""
+    )
+
+    expected_signature = hmac.new(
+        webhook_secret.encode("utf-8"),
+        raw_body,
+        hashlib.sha256
+    ).hexdigest()
+
+    if not hmac.compare_digest(
+        expected_signature,
+        signature
+    ):
+        app.logger.warning("Invalid TaskVox webhook signature.")
+        return jsonify({"error": "Invalid signature"}), 401
+
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return jsonify({"error": "Invalid JSON"}), 400
+
+    event = payload.get("event")
+
+    # TaskVox dashboard test event.
+    if event == "test":
+        return jsonify({
+            "ok": True,
+            "message": "TaskVox webhook connection verified."
+        }), 200
+
+    # Other events will be connected to announcement records
+    # after the call ID mapping is implemented.
+    app.logger.info(
+        "TaskVox webhook received event: %s",
+        event
+    )
+
+    return jsonify({"ok": True}), 200
 
 
 # --------------------------------------------------

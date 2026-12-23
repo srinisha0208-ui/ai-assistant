@@ -1,0 +1,570 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#111827">
+    <title>Announcements | AI Workspace</title>
+
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            min-height: 100vh;
+            background: #0b1120;
+            color: #e5e7eb;
+            font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        }
+
+        button,
+        input,
+        select,
+        textarea {
+            font: inherit;
+        }
+
+        .app-layout {
+            display: flex;
+            min-height: 100vh;
+        }
+
+        .sidebar {
+            width: 250px;
+            min-width: 250px;
+            background: #111827;
+            border-right: 1px solid #263244;
+            padding: 25px 18px;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 0 8px 30px;
+            border-bottom: 1px solid #263244;
+        }
+
+        .brand-icon {
+            width: 42px;
+            height: 42px;
+            display: grid;
+            place-items: center;
+            background: #3730a3;
+            border-radius: 12px;
+            font-size: 22px;
+        }
+
+        .brand h2 {
+            font-size: 17px;
+            margin: 0;
+            color: #fff;
+        }
+
+        .brand span {
+            font-size: 12px;
+            color: #94a3b8;
+        }
+
+        .nav-heading {
+            margin: 30px 10px 12px;
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 1.2px;
+            color: #64748b;
+        }
+
+        .nav-link {
+            display: block;
+            padding: 13px 14px;
+            margin: 4px 0;
+            color: #aab6c8;
+            text-decoration: none;
+            border-radius: 9px;
+            font-size: 14px;
+        }
+
+        .nav-link:hover,
+        .nav-link.active {
+            background: #273449;
+            color: #fff;
+        }
+
+        .nav-link.active {
+            border-left: 3px solid #818cf8;
+        }
+
+        .sidebar-bottom {
+            margin-top: auto;
+            padding-top: 20px;
+            border-top: 1px solid #263244;
+        }
+
+        .main-content {
+            flex: 1;
+            min-width: 0;
+            padding: 35px;
+        }
+
+        .topbar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 15px;
+            margin-bottom: 25px;
+        }
+
+        .page-heading h1 {
+            margin: 0;
+            color: #fff;
+            font-size: 27px;
+        }
+
+        .page-heading p {
+            margin: 8px 0 0;
+            color: #94a3b8;
+            font-size: 14px;
+        }
+
+        .admin-badge {
+            padding: 9px 14px;
+            border-radius: 20px;
+            background: #312e81;
+            color: #c7d2fe;
+            font-size: 12px;
+            font-weight: 700;
+        }
+
+        .notice,
+        .flash {
+            border-radius: 10px;
+            padding: 15px 17px;
+            margin-bottom: 20px;
+            font-size: 13px;
+            line-height: 1.7;
+        }
+
+        .notice {
+            background: #172554;
+            border: 1px solid #3730a3;
+            color: #c7d2fe;
+        }
+
+        .flash {
+            background: #1e3a5f;
+            border: 1px solid #315a85;
+            color: #dbeafe;
+        }
+
+        .section {
+            background: #151f30;
+            border: 1px solid #29364a;
+            padding: 24px;
+            border-radius: 13px;
+            margin-bottom: 24px;
+        }
+
+        .section h2 {
+            margin: 0;
+            font-size: 19px;
+            color: #fff;
+        }
+
+        .subtitle {
+            margin: 7px 0 20px;
+            font-size: 13px;
+            color: #94a3b8;
+        }
+
+        label {
+            display: block;
+            margin: 17px 0 8px;
+            color: #cbd5e1;
+            font-size: 13px;
+            font-weight: 600;
+        }
+
+        select,
+        textarea {
+            width: 100%;
+            background: #0b1423;
+            color: #e5e7eb;
+            border: 1px solid #37465c;
+            padding: 12px 13px;
+            border-radius: 8px;
+            outline: none;
+        }
+
+        select:focus,
+        textarea:focus {
+            border-color: #818cf8;
+        }
+
+        textarea {
+            min-height: 130px;
+            resize: vertical;
+        }
+
+        button,
+        .action-button {
+            padding: 11px 16px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            color: #fff;
+            font-weight: 600;
+            font-size: 13px;
+            text-decoration: none;
+            display: inline-block;
+            text-align: center;
+        }
+
+        button:hover,
+        .action-button:hover {
+            filter: brightness(1.12);
+        }
+
+        .primary {
+            background: #4f46e5;
+            margin-top: 17px;
+        }
+
+        .back {
+            background: #273449;
+        }
+
+        .record-card {
+            background: #101a2a;
+            border: 1px solid #2b394e;
+            border-radius: 10px;
+            padding: 17px;
+            margin-top: 13px;
+        }
+
+        .record-name {
+            font-size: 14px;
+            font-weight: 700;
+            color: #f8fafc;
+        }
+
+        .record-info {
+            margin-top: 8px;
+            color: #94a3b8;
+            font-size: 13px;
+            line-height: 1.6;
+        }
+
+        .status {
+            display: inline-block;
+            padding: 6px 10px;
+            border-radius: 20px;
+            font-size: 11px;
+            font-weight: 700;
+            background: #713f12;
+            color: #fcd34d;
+        }
+
+        .empty {
+            padding: 22px 10px;
+            text-align: center;
+            color: #94a3b8;
+            font-size: 14px;
+        }
+
+        .footer-links {
+            margin-top: 25px;
+        }
+
+        @media (max-width: 650px) {
+            .app-layout {
+                flex-direction: column;
+            }
+
+            .sidebar {
+                width: 100%;
+                min-width: 0;
+                padding: 15px;
+            }
+
+            .brand {
+                padding-bottom: 15px;
+            }
+
+            .nav-heading {
+                margin-top: 15px;
+            }
+
+            .sidebar-bottom {
+                display: none;
+            }
+
+            .main-content {
+                padding: 18px;
+            }
+
+            .topbar {
+                align-items: flex-start;
+                flex-direction: column;
+            }
+
+            .section {
+                padding: 17px;
+            }
+
+            button {
+                width: 100%;
+            }
+        }
+
+        .summary-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 16px;
+            margin-bottom: 24px;
+        }
+
+        .summary-card {
+            background: #151f30;
+            border: 1px solid #29364a;
+            border-radius: 13px;
+            padding: 22px;
+        }
+
+        .summary-label {
+            color: #94a3b8;
+            font-size: 13px;
+        }
+
+        .summary-number {
+            color: #fff;
+            font-size: 28px;
+            font-weight: 700;
+            margin-top: 12px;
+        }
+
+        @media (max-width: 650px) {
+            .summary-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <div class="app-layout">
+
+        <aside class="sidebar">
+            <div class="brand">
+                <div class="brand-icon">✦</div>
+                <div>
+                    <h2>AI Workspace</h2>
+                    <span>Administration</span>
+                </div>
+            </div>
+
+            <div class="nav-heading">ADMINISTRATION</div>
+
+            <a href="{{ url_for('admin_dashboard') }}" class="nav-link">
+                ▦ Admin Dashboard
+            </a>
+
+            <a href="{{ url_for('announcement_dashboard') }}" class="nav-link active">
+                ◉ Announcements
+            </a>
+
+            <div class="sidebar-bottom">
+                <a href="{{ url_for('index') }}" class="nav-link">← Shared AI Chat</a>
+                <a href="{{ url_for('logout') }}" class="nav-link">↪ Logout</a>
+            </div>
+        </aside>
+
+        <main class="main-content">
+
+            <header class="topbar">
+                <div class="page-heading">
+                    <h1>Announcement Dashboard</h1>
+                    <p>Create and manage team announcement drafts.</p>
+                </div>
+                <div class="admin-badge">SUPERADMIN</div>
+            </header>
+
+            <div class="notice">
+                <strong>Draft mode:</strong>
+                Creating an announcement here does not make phone calls.
+                Only eligible members who have enabled announcement-call consent
+                are included in the draft recipient list.
+            </div>
+
+            {% with messages = get_flashed_messages(with_categories=true) %}
+            {% if messages %}
+            {% for category, message in messages %}
+            <div class="flash">{{ message }}</div>
+            {% endfor %}
+            {% endif %}
+            {% endwith %}
+
+            <section class="section">
+                <h2>Select Team</h2>
+                <p class="subtitle">Choose the team that should receive the announcement.</p>
+
+                <form method="GET" action="{{ url_for('announcement_dashboard') }}">
+                    <label for="team_id">Active Team</label>
+
+                    <select name="team_id" id="team_id" required>
+                        <option value="">Select a team</option>
+
+                        {% for team in teams %}
+                        <option value="{{ team.id }}" {% if selected_team and selected_team.id==team.id %}selected{%
+                            endif %}>
+                            {{ team.name }}
+                        </option>
+                        {% endfor %}
+                    </select>
+
+                    <button type="submit" class="primary">Load Team Members</button>
+                </form>
+            </section>
+
+            {% if selected_team %}
+
+            {% set ns = namespace(total_recipients=0, draft_count=0) %}
+
+            {% for announcement in announcements %}
+            {% set ns.total_recipients = ns.total_recipients + (announcement.recipients|length) %}
+            {% if announcement.status == 'draft' %}
+            {% set ns.draft_count = ns.draft_count + 1 %}
+            {% endif %}
+            {% endfor %}
+
+            <section class="summary-grid">
+                <div class="summary-card">
+                    <div class="summary-label">Total Announcements</div>
+                    <div class="summary-number">{{ announcements|length }}</div>
+                </div>
+
+                <div class="summary-card">
+                    <div class="summary-label">Saved Recipients</div>
+                    <div class="summary-number">{{ ns.total_recipients }}</div>
+                </div>
+
+                <div class="summary-card">
+                    <div class="summary-label">Drafts</div>
+                    <div class="summary-number">{{ ns.draft_count }}</div>
+                </div>
+            </section>
+
+
+            <section class="section">
+                <h2>Create Announcement</h2>
+                <p class="subtitle">
+                    Team: <strong>{{ selected_team.name }}</strong>
+                </p>
+
+                <div class="record-info">
+                    <strong>Eligible recipients:</strong>
+                    {{ eligible_members|length }}
+                </div>
+
+                {% if eligible_members %}
+                <div class="notice" style="margin-top:15px;">
+                    {{ eligible_members|length }} member(s) are eligible for announcement calls.
+                    These members have enabled consent.
+                </div>
+                {% else %}
+                <div class="notice" style="margin-top:15px; background:#422006; border-color:#92400e; color:#fde68a;">
+                    No eligible recipients found.
+                    Members must have an approved account, active team membership,
+                    a phone number, and explicit announcement-call consent.
+                    You can still create and save a draft.
+                </div>
+                {% endif %}
+
+
+                <form method="POST" action="{{ url_for('announcement_dashboard') }}">
+                    <input type="hidden" name="team_id" value="{{ selected_team.id }}">
+
+                    <label for="message">Announcement Message</label>
+                    <textarea id="message" name="message" maxlength="2000"
+                        placeholder="Enter the announcement that should be shared with the team..." required></textarea>
+
+                    <button type="submit" class="primary">
+                        Create Announcement Draft
+                    </button>
+                </form>
+
+                <h3 style="color:#fff; font-size:15px; margin-top:28px;">
+                    Eligible Team Members
+                </h3>
+
+                {% for member in eligible_members %}
+                <div class="record-card">
+                    <div class="record-name">
+                        {{ member.username or 'Username not set' }}
+                    </div>
+                    <div class="record-info">
+                        <span class="status">Consent enabled</span>
+                    </div>
+                </div>
+                {% endfor %}
+
+            </section>
+
+            <section class="section">
+                <h2>Previous Announcements</h2>
+                <p class="subtitle">Drafts created for {{ selected_team.name }}.</p>
+
+                {% if announcements %}
+                {% for announcement in announcements %}
+                <div class="record-card">
+                    <div class="record-name">
+                        {{ announcement.message }}
+                    </div>
+
+                    <div class="record-info">
+                        Created: {{ announcement.created_at }}
+                    </div>
+
+                    <div class="record-info">
+                        Status:
+                        <span class="status">{{ announcement.status|upper }}</span>
+                    </div>
+
+                    <div class="record-info">
+                        <strong>Recipients saved:</strong>
+                        {{ announcement.recipients|length }}
+
+                        {% if announcement.recipients|length == 0 %}
+                        <span style="color:#fbbf24;"> — No eligible recipients</span>
+                        {% endif %}
+                    </div>
+
+                    <div style="margin-top:15px;">
+                        <a href="{{ url_for('announcement_details', announcement_id=announcement.id) }}"
+                            class="action-button back">
+                            View Details →
+                        </a>
+                    </div>
+                </div>
+                {% endfor %}
+                {% else %}
+                <div class="empty">No announcements have been created for this team.</div>
+                {% endif %}
+            </section>
+            {% endif %}
+
+            <div class="footer-links">
+                <a href="{{ url_for('admin_dashboard') }}" class="action-button back">
+                    ← Back to Admin Dashboard
+                </a>
+            </div>
+
+        </main>
+    </div>
+</body>
+
+</html>
