@@ -2054,9 +2054,9 @@ def delete_announcement(announcement_id):
 # TASKVOX WEBHOOK
 # --------------------------------------------------
 
+
 @app.route("/taskvox/webhook", methods=["POST"])
 def taskvox_webhook():
-
     webhook_secret = os.getenv("TASKVOX_WEBHOOK_SECRET", "")
 
     if not webhook_secret:
@@ -2064,10 +2064,7 @@ def taskvox_webhook():
         return jsonify({"error": "Webhook not configured"}), 503
 
     raw_body = request.get_data()
-
-    signature = request.headers.get(
-        "X-TaskVox-Signature", ""
-    )
+    signature = request.headers.get("X-TaskVox-Signature", "")
 
     expected_signature = hmac.new(
         webhook_secret.encode("utf-8"),
@@ -2075,10 +2072,7 @@ def taskvox_webhook():
         hashlib.sha256
     ).hexdigest()
 
-    if not hmac.compare_digest(
-        expected_signature,
-        signature
-    ):
+    if not hmac.compare_digest(expected_signature, signature):
         app.logger.warning("Invalid TaskVox webhook signature.")
         return jsonify({"error": "Invalid signature"}), 401
 
@@ -2087,13 +2081,10 @@ def taskvox_webhook():
     except (ValueError, UnicodeDecodeError):
         return jsonify({"error": "Invalid JSON"}), 400
 
-    event = payload.get("event")
-    app.logger.info(
-        "TaskVox webhook received event: %s",
-        event
-    )
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Invalid JSON object"}), 400
 
-    # TaskVox dashboard test event
+    event = payload.get("event")
     if event == "test":
         return jsonify({
             "ok": True,
@@ -2105,67 +2096,60 @@ def taskvox_webhook():
     if not isinstance(data, dict):
         return jsonify({"error": "Invalid event data"}), 400
 
+    if event not in ("call.completed", "call.failed"):
+        app.logger.info("TaskVox event received: %s", event)
+        return jsonify({"ok": True, "ignored": True}), 200
+
     call_id = data.get("call_id")
 
-    if event in ("call.completed", "call.failed"):
+    if not isinstance(call_id, str) or not call_id.strip():
+        return jsonify({"error": "Missing call ID"}), 400
 
-        if not call_id:
-            return jsonify({"error": "Missing call ID"}), 400
+    recipient = AnnouncementRecipient.query.filter_by(
+        provider_call_id=call_id
+    ).first()
 
-        recipient = AnnouncementRecipient.query.filter_by(
-            provider_call_id=call_id
-        ).first()
+    if recipient is None:
+        app.logger.warning(
+            "No recipient matched TaskVox call ID: %s",
+            call_id
+        )
+        return jsonify({"ok": True, "matched": False}), 200
 
-        if recipient is None:
-            app.logger.warning(
-                "No announcement recipient found for call ID."
-            )
-            return jsonify({"ok": True, "matched": False}), 200
+    if event == "call.failed":
+        recipient.status = "failed"
 
-        if event == "call.failed":
-            recipient.status = "failed"
+    elif event == "call.completed":
+        recipient.status = "completed"
 
-        elif event == "call.completed":
-            recipient.status = "completed"
+        lead = data.get("lead")
+        collected = (
+            lead.get("collected_fields", {})
+            if isinstance(lead, dict)
+            else {}
+        )
 
-            lead = data.get("lead")
+        if not isinstance(collected, dict):
+            collected = {}
 
-            if not isinstance(lead, dict):
-                lead = {}
+        answer = collected.get("understood")
 
-            collected = lead.get("collected_fields")
+        if isinstance(answer, str):
+            answer = answer.strip().lower()
 
-            if not isinstance(collected, dict):
-                collected = {}
+            if answer == "yes":
+                recipient.understood = True
+            elif answer == "no":
+                recipient.understood = False
 
-            answer = collected.get("understood")
+    db.session.commit()
 
-            if isinstance(answer, str):
-                answer = answer.strip().lower()
-
-                if answer == "yes":
-                    recipient.understood = True
-                elif answer == "no":
-                    recipient.understood = False
-            if isinstance(answer, str):
-                answer = answer.strip().lower()
-
-                if answer == "yes":
-                    recipient.understood = True
-                elif answer == "no":
-                    recipient.understood = False
-
-        db.session.commit()
-
-        return jsonify({
-            "ok": True,
-            "matched": True,
-            "status": recipient.status
-        }), 200
-
-    app.logger.info("TaskVox event received: %s", event)
-
-    return jsonify({"ok": True}), 200
+    return jsonify({
+        "ok": True,
+        "matched": True,
+        "status": recipient.status,
+        "understood": recipient.understood
+    }), 200
 @app.route("/admin/test-recipient-result/<int:recipient_id>", methods=["POST"])
 @login_required
 @superadmin_required
