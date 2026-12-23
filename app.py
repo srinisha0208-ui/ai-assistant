@@ -2085,6 +2085,10 @@ def taskvox_webhook():
         return jsonify({"error": "Invalid JSON object"}), 400
 
     event = payload.get("event")
+    app.logger.info(
+        "TaskVox event received: %s",
+        event
+    )
     if event == "test":
         return jsonify({
             "ok": True,
