@@ -508,6 +508,8 @@ class AnnouncementRecipient(BaseModel):
         nullable=True
     )
 
+    user = db.relationship("User", foreign_keys=[user_id])
+
     created_at = db.Column(
         db.DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
