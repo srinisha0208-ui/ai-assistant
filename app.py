@@ -531,6 +531,40 @@ class AnnouncementRecipient(BaseModel):
     )
 
 
+class DynamicCallRequest(BaseModel):
+    """Stores a dynamic two-way AI phone call initiated by an admin."""
+
+    __tablename__ = "dynamic_call_requests"
+
+    id = db.Column(db.Integer, primary_key=True)
+    team_id = db.Column(db.Integer, db.ForeignKey("teams.id"), nullable=False, index=True)
+    requested_by_user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    target_user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
+    conversation_id = db.Column(db.Integer, db.ForeignKey("conversations.id"), nullable=True)
+    question = db.Column(db.Text, nullable=False)
+    status = db.Column(db.String(30), nullable=False, default="pending")
+    provider_campaign_id = db.Column(db.String(100), nullable=True, index=True)
+    provider_call_id = db.Column(db.String(100), nullable=True, index=True)
+    response_summary = db.Column(db.Text, nullable=True)
+    transcript_json = db.Column(db.Text, nullable=True)
+    follow_up_qa = db.Column(db.Text, nullable=True)
+    max_duration_seconds = db.Column(db.Integer, nullable=False, default=300)
+    created_at = db.Column(
+        db.DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+    updated_at = db.Column(
+        db.DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+    target_user = db.relationship("User", foreign_keys=[target_user_id])
+    team = db.relationship("Team", foreign_keys=[team_id])
+
+
 
 # Create missing tables.
 # This does not migrate existing tables.
@@ -2477,6 +2511,74 @@ def taskvox_webhook():
                             break
 
     if recipient is None:
+        # Check if this webhook belongs to a DynamicCallRequest
+        dyn_req = DynamicCallRequest.query.filter_by(provider_call_id=call_id).first()
+        if dyn_req is None:
+            campaign_id = data.get("campaign_id")
+            to_number = data.get("to") or (
+                data.get("lead", {}).get("phone") if isinstance(data.get("lead"), dict) else None
+            )
+            if isinstance(campaign_id, str) and campaign_id.strip() and isinstance(to_number, str) and to_number.strip():
+                to_digits = re.sub(r"\D", "", to_number.strip())
+                candidates = DynamicCallRequest.query.filter_by(provider_campaign_id=campaign_id.strip()).all()
+                for cand in candidates:
+                    if cand.target_user and cand.target_user.phone:
+                        cand_d = re.sub(r"\D", "", cand.target_user.phone.strip())
+                        if cand_d and (cand_d == to_digits or (len(cand_d) >= 10 and len(to_digits) >= 10 and cand_d[-10:] == to_digits[-10:])):
+                            dyn_req = cand
+                            break
+        if dyn_req is not None:
+            if dyn_req.status in ("completed", "failed", "no_answer", "busy"):
+                return jsonify({"ok": True, "matched": True, "duplicate": True}), 200
+            if not dyn_req.provider_call_id:
+                dyn_req.provider_call_id = call_id
+            if event == "call.failed":
+                dyn_req.status = str(data.get("status") or "failed")[:30]
+            else:
+                dyn_req.status = "completed"
+                transcript = data.get("transcript")
+                if isinstance(transcript, list):
+                    dyn_req.transcript_json = json.dumps(transcript)
+                    qa_lines = []
+                    first_user_resp = None
+                    for turn in transcript:
+                        if not isinstance(turn, dict):
+                            continue
+                        role = str(turn.get("role") or turn.get("speaker") or "").strip().lower()
+                        txt = str(turn.get("text") or turn.get("content") or "").strip()
+                        if not txt:
+                            continue
+                        label = "AI" if role in ("agent", "assistant", "bot") else "Recipient"
+                        qa_lines.append(f"{label}: {txt}")
+                        if label == "Recipient" and first_user_resp is None:
+                            first_user_resp = txt
+                    dyn_req.follow_up_qa = "\n".join(qa_lines) if qa_lines else None
+                    lead_cf = (data.get("lead") or {}).get("collected_fields") if isinstance(data.get("lead"), dict) else None
+                    dyn_req.response_summary = (
+                        (lead_cf.get("response") or lead_cf.get("summary") or first_user_resp)
+                        if isinstance(lead_cf, dict) else first_user_resp
+                    )
+            if dyn_req.conversation_id:
+                target_name = dyn_req.target_user.username if dyn_req.target_user else f"User {dyn_req.target_user_id}"
+                chat_text = (
+                    f"Administrator's question:\n{dyn_req.question}\n\n"
+                    f"AI call:\n{dyn_req.status} — {target_name}\n\n"
+                    f"Recipient's response:\n{dyn_req.response_summary or 'No response recorded'}\n\n"
+                    f"Follow-up questions and answers:\n{dyn_req.follow_up_qa or 'None'}"
+                )
+                db.session.add(Message(
+                    conversation_id=dyn_req.conversation_id,
+                    user_id=dyn_req.requested_by_user_id,
+                    role="model",
+                    content=chat_text,
+                ))
+            try:
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+                return jsonify({"error": "Database update failed"}), 500
+            return jsonify({"ok": True, "matched": True, "status": dyn_req.status}), 200
+
         app.logger.warning(
             "No announcement recipient matched TaskVox call ID."
         )
@@ -2535,6 +2637,221 @@ def taskvox_webhook():
         "matched": True,
         "status": recipient.status,
         "understood": recipient.understood
+    }), 200
+
+
+# --------------------------------------------------
+# DYNAMIC TWO-WAY AI CALLING
+# --------------------------------------------------
+
+
+def _parse_voice_call_command(command_text):
+    """Extract (member_name, team_name, question) from a voice command."""
+    if not isinstance(command_text, str):
+        return None, None, None
+    text_val = command_text.strip()
+    m = re.match(
+        r"^(?:please\s+)?call\s+(?P<member>.+?)\s+from\s+(?P<team>.+?)\s+and\s+ask\s+(?P<question>.+)$",
+        text_val,
+        re.IGNORECASE,
+    )
+    if m:
+        return m.group("member").strip(), m.group("team").strip(), m.group("question").strip()
+    m2 = re.match(
+        r"^(?:please\s+)?call\s+(?P<member>.+?)\s+and\s+ask\s+(?P<question>.+)$",
+        text_val,
+        re.IGNORECASE,
+    )
+    if m2:
+        return m2.group("member").strip(), None, m2.group("question").strip()
+    return None, None, None
+
+
+def _resolve_call_recipient(requester, member_name, team_name=None):
+    """Resolve an eligible, consenting recipient enforcing strict team isolation."""
+    if requester.is_superadmin:
+        if team_name:
+            team = Team.query.filter(
+                db.func.lower(Team.name) == team_name.strip().lower(),
+                Team.is_active.is_(True),
+            ).first()
+            if team is None:
+                return None, None, (f"Team '{team_name}' not found or inactive.", 404)
+            allowed_team_ids = [team.id]
+        else:
+            allowed_team_ids = [t.id for t in Team.query.filter_by(is_active=True).all()]
+    else:
+        admin_memberships = Membership.query.filter_by(
+            user_id=requester.id,
+            status="active",
+        ).all()
+        allowed_team_ids = [m.team_id for m in admin_memberships]
+        if not allowed_team_ids:
+            return None, None, ("You do not belong to any active team.", 403)
+        if team_name:
+            requested_team = Team.query.filter(
+                db.func.lower(Team.name) == team_name.strip().lower(),
+                Team.is_active.is_(True),
+            ).first()
+            if requested_team is None or requested_team.id not in allowed_team_ids:
+                return None, None, ("Cross-team calls are not permitted.", 403)
+            allowed_team_ids = [requested_team.id]
+
+    matches = (
+        db.session.query(User, Membership, Team)
+        .join(Membership, Membership.user_id == User.id)
+        .join(Team, Team.id == Membership.team_id)
+        .filter(
+            Membership.team_id.in_(allowed_team_ids),
+            Membership.status == "active",
+            User.status == "approved",
+            User.is_superadmin.is_(False),
+            User.call_consent.is_(True),
+            User.phone.isnot(None),
+            db.func.lower(User.username).contains(member_name.strip().lower()),
+        )
+        .all()
+    )
+    matches = [(u, m, t) for (u, m, t) in matches if u.phone and u.phone.strip()]
+    if not matches:
+        return None, None, (f"No eligible consenting member matching '{member_name}' found in your team.", 404)
+    if len(matches) > 1:
+        names = ", ".join(f"{u.username} ({t.name})" for u, _, t in matches)
+        return None, None, (f"Multiple members matched '{member_name}': {names}. Please clarify.", 409)
+    u, _, t = matches[0]
+    return u, t, None
+
+
+@app.route("/api/dynamic-calls", methods=["POST"])
+@login_required
+def create_dynamic_call():
+    if not (is_team_admin() or is_superadmin()):
+        return jsonify({"error": "Admin privileges required."}), 403
+
+    body = request.get_json(silent=True) or {}
+    command = body.get("command")
+    member_name = body.get("member_name")
+    team_name = body.get("team_name")
+    question = body.get("question")
+    conversation_id = body.get("conversation_id")
+    max_duration_seconds = min(max(int(body.get("max_duration_seconds") or 300), 60), 600)
+
+    if command and not (member_name and question):
+        parsed_member, parsed_team, parsed_q = _parse_voice_call_command(command)
+        member_name = member_name or parsed_member
+        team_name = team_name or parsed_team
+        question = question or parsed_q
+
+    if not member_name or not question:
+        return jsonify({"error": "Could not extract recipient and question from command."}), 400
+
+    target_user, team, err = _resolve_call_recipient(current_user, member_name, team_name)
+    if err:
+        return jsonify({"error": err[0]}), err[1]
+
+    api_key = os.getenv("TASKVOX_API_KEY", "").strip()
+    agent_id = (os.getenv("TASKVOX_DYNAMIC_AGENT_ID") or os.getenv("TASKVOX_AGENT_ID") or "").strip()
+    api_base = os.getenv("TASKVOX_API_BASE_URL", "https://taskvox.in/api").rstrip("/")
+    if not api_key or not agent_id:
+        return jsonify({"error": "TaskVox API is not configured."}), 503
+
+    dyn_req = DynamicCallRequest(
+        team_id=team.id,
+        requested_by_user_id=current_user.id,
+        target_user_id=target_user.id,
+        conversation_id=conversation_id,
+        question=question.strip(),
+        status="pending",
+        max_duration_seconds=max_duration_seconds,
+    )
+    db.session.add(dyn_req)
+    db.session.flush()
+
+    payload = {
+        "name": f"Dynamic Call #{dyn_req.id}",
+        "agentId": agent_id,
+        "numbers": [
+            {
+                "number": target_user.phone.strip(),
+                "variables": {
+                    "question": dyn_req.question,
+                    "recipient_name": target_user.username or "team member",
+                    "team_name": team.name,
+                    "mode": "dynamic_two_way",
+                },
+            }
+        ],
+        "autoStart": True,
+    }
+
+    try:
+        resp = requests.post(
+            f"{api_base}/campaigns",
+            headers={
+                "X-API-Key": api_key,
+                "Content-Type": "application/json",
+                "Idempotency-Key": f"dynamic-call-{dyn_req.id}",
+            },
+            json=payload,
+            timeout=20,
+        )
+    except requests.RequestException:
+        db.session.rollback()
+        return jsonify({"error": "Failed to connect to TaskVox API."}), 502
+
+    if resp.status_code not in (200, 201):
+        db.session.rollback()
+        return jsonify({"error": f"TaskVox rejected request (HTTP {resp.status_code})."}), 502
+
+    resp_data = resp.json() if resp.content else {}
+    campaign_id = resp_data.get("campaignId") or resp_data.get("campaign_id") or resp_data.get("id")
+    if campaign_id:
+        dyn_req.provider_campaign_id = str(campaign_id).strip()
+    if resp_data.get("started") is False:
+        db.session.commit()
+        return jsonify({
+            "id": dyn_req.id,
+            "status": "pending",
+            "campaign_id": dyn_req.provider_campaign_id,
+            "error": resp_data.get("startError") or "Campaign did not start.",
+        }), 202
+
+    dyn_req.status = "initiated"
+    db.session.commit()
+    return jsonify({
+        "id": dyn_req.id,
+        "status": dyn_req.status,
+        "campaign_id": dyn_req.provider_campaign_id,
+        "recipient": target_user.username,
+        "team": team.name,
+    }), 201
+
+
+@app.route("/api/dynamic-calls/<int:call_req_id>", methods=["GET"])
+@login_required
+def get_dynamic_call_status(call_req_id):
+    dyn_req = db.get_or_404(DynamicCallRequest, call_req_id)
+    if not is_superadmin():
+        membership = Membership.query.filter_by(
+            user_id=current_user.id,
+            team_id=dyn_req.team_id,
+            status="active",
+        ).first()
+        if membership is None or not is_team_admin():
+            return jsonify({"error": "Access denied."}), 403
+
+    target_name = dyn_req.target_user.username if dyn_req.target_user else f"User {dyn_req.target_user_id}"
+    return jsonify({
+        "id": dyn_req.id,
+        "status": dyn_req.status,
+        "recipient": target_name,
+        "question": dyn_req.question,
+        "response_summary": dyn_req.response_summary,
+        "follow_up_qa": dyn_req.follow_up_qa,
+        "gemini_live_summary": (
+            f"Call to {target_name} is {dyn_req.status}. "
+            + (f"Response: {dyn_req.response_summary}" if dyn_req.response_summary else "")
+        ).strip(),
     }), 200
 
 # --------------------------------------------------
