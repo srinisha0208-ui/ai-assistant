@@ -1316,6 +1316,29 @@ async function handleGeminiToolCall(toolCall) {
                 name: fc.name,
                 response: result,
             });
+        } else if (fc.name === "list_teams") {
+            let result = { error: "Failed to list teams." };
+            try {
+                const res = await fetch("/api/live/teams");
+                result = await res.json();
+            } catch (e) {}
+            responses.push({ id: fc.id, name: fc.name, response: result });
+        } else if (fc.name === "list_team_members") {
+            let result = { error: "Failed to list team members." };
+            try {
+                const team = encodeURIComponent((fc.args || {}).team || "");
+                const res = await fetch(`/api/live/teams/members?team=${team}`);
+                result = await res.json();
+            } catch (e) {}
+            responses.push({ id: fc.id, name: fc.name, response: result });
+        } else if (fc.name === "lookup_member") {
+            let result = { error: "Failed to lookup member." };
+            try {
+                const q = encodeURIComponent((fc.args || {}).query || "");
+                const res = await fetch(`/api/live/members/lookup?query=${q}`);
+                result = await res.json();
+            } catch (e) {}
+            responses.push({ id: fc.id, name: fc.name, response: result });
         }
     }
     if (responses.length > 0 && voiceSocket && voiceSocket.readyState === WebSocket.OPEN) {

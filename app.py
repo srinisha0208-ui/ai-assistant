@@ -1724,54 +1724,80 @@ def voice_token():
 
     now = datetime.now(timezone.utc)
     can_call = is_team_admin() or is_superadmin()
-    live_tools = None
-    extra_instruction = ""
+    db_tools = [
+        types.FunctionDeclaration(
+            name="list_teams",
+            description="List all active teams accessible to the current user with active member counts.",
+            parameters=types.Schema(type=types.Type.OBJECT, properties={}),
+        ),
+        types.FunctionDeclaration(
+            name="list_team_members",
+            description="List active members of a specified team (accepts team name like 'Beta' or 'Team Beta', or team ID).",
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "team": types.Schema(type=types.Type.STRING, description="Team name or ID."),
+                },
+                required=["team"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="lookup_member",
+            description="Find a team member by username or name, returning their team and calling eligibility.",
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "query": types.Schema(type=types.Type.STRING, description="Username or name to search."),
+                },
+                required=["query"],
+            ),
+        ),
+    ]
     if can_call:
-        live_tools = [
-            types.Tool(
-                function_declarations=[
-                    types.FunctionDeclaration(
-                        name="initiate_team_call",
-                        description=(
-                            "Initiate a dynamic two-way AI phone call to an approved, "
-                            "consenting team member. Only call with confirmed=true after "
-                            "repeating the recipient, team, and question and receiving "
-                            "explicit administrator confirmation."
+        db_tools.append(
+            types.FunctionDeclaration(
+                name="initiate_team_call",
+                description=(
+                    "Initiate a dynamic two-way AI phone call to an approved, "
+                    "consenting team member. Only call with confirmed=true after "
+                    "repeating the recipient, team, and question once and receiving "
+                    "explicit administrator confirmation."
+                ),
+                parameters=types.Schema(
+                    type=types.Type.OBJECT,
+                    properties={
+                        "member_name": types.Schema(
+                            type=types.Type.STRING,
+                            description="Exact name of the team member to call.",
                         ),
-                        parameters=types.Schema(
-                            type=types.Type.OBJECT,
-                            properties={
-                                "member_name": types.Schema(
-                                    type=types.Type.STRING,
-                                    description="Exact name of the team member to call.",
-                                ),
-                                "team_name": types.Schema(
-                                    type=types.Type.STRING,
-                                    description="Team name, if specified by the administrator.",
-                                ),
-                                "question": types.Schema(
-                                    type=types.Type.STRING,
-                                    description="Exact question to ask the team member.",
-                                ),
-                                "confirmed": types.Schema(
-                                    type=types.Type.BOOLEAN,
-                                    description="True only after the administrator explicitly confirms.",
-                                ),
-                            },
-                            required=["member_name", "question", "confirmed"],
+                        "team_name": types.Schema(
+                            type=types.Type.STRING,
+                            description="Team name, if specified by the administrator.",
                         ),
-                    )
-                ]
+                        "question": types.Schema(
+                            type=types.Type.STRING,
+                            description="Exact question to ask the team member.",
+                        ),
+                        "confirmed": types.Schema(
+                            type=types.Type.BOOLEAN,
+                            description="True only after the administrator explicitly confirms.",
+                        ),
+                    },
+                    required=["member_name", "question", "confirmed"],
+                ),
             )
-        ]
-        extra_instruction = (
-            " You can initiate team phone calls using the initiate_team_call tool. "
-            "When the administrator asks you to call a team member: "
-            "1) Extract the exact member_name, team_name (if given), and question. "
-            "2) If the recipient is unclear, ask to clarify and never substitute another name. "
-            "3) Before calling initiate_team_call with confirmed=true, repeat the recipient, team, "
-            "and exact question and ask for confirmation. "
-            "4) Only after confirmation, call initiate_team_call with confirmed=true."
+        )
+    live_tools = [types.Tool(function_declarations=db_tools)]
+    extra_instruction = (
+        " Use list_teams, list_team_members, and lookup_member to answer questions using real database data. "
+    )
+    if can_call:
+        extra_instruction += (
+            "You can initiate team phone calls using initiate_team_call. "
+            "When asked to call a member: 1) Check the database with lookup_member/list_team_members. "
+            "2) If unclear or multiple match, ask to clarify and never guess. "
+            "3) Repeat the recipient, team, and exact question once and ask for confirmation. "
+            "4) Once confirmed, call initiate_team_call with confirmed=true without asking again."
         )
 
     try:
@@ -2924,6 +2950,108 @@ def get_dynamic_call_status(call_req_id):
             + (f"Response: {dyn_req.response_summary}" if dyn_req.response_summary else "")
         ).strip(),
     }), 200
+
+
+@app.route("/api/live/teams", methods=["GET"])
+@login_required
+def live_list_teams():
+    if is_superadmin():
+        teams = Team.query.filter_by(is_active=True).order_by(Team.name.asc()).all()
+    else:
+        memberships = Membership.query.filter_by(user_id=current_user.id, status="active").all()
+        team_ids = [m.team_id for m in memberships]
+        teams = Team.query.filter(Team.id.in_(team_ids), Team.is_active.is_(True)).order_by(Team.name.asc()).all() if team_ids else []
+
+    result = []
+    for t in teams:
+        cnt = Membership.query.filter_by(team_id=t.id, status="active").count()
+        result.append({"id": t.id, "name": t.name, "active_member_count": cnt})
+    return jsonify({"teams": result}), 200
+
+
+@app.route("/api/live/teams/members", methods=["GET"])
+@login_required
+def live_list_team_members():
+    team_arg = (request.args.get("team") or "").strip()
+    if not team_arg:
+        return jsonify({"error": "Team name or ID is required."}), 400
+
+    team = None
+    if team_arg.isdigit():
+        team = Team.query.filter_by(id=int(team_arg), is_active=True).first()
+    if team is None:
+        team = _find_active_team_by_name(team_arg)
+    if team is None:
+        return jsonify({"error": f"Team '{team_arg}' not found or inactive."}), 404
+
+    if not is_superadmin():
+        own = Membership.query.filter_by(user_id=current_user.id, team_id=team.id, status="active").first()
+        if own is None:
+            return jsonify({"error": "Access denied to this team."}), 403
+
+    rows = (
+        db.session.query(User, Membership)
+        .join(Membership, Membership.user_id == User.id)
+        .filter(Membership.team_id == team.id, Membership.status == "active", User.status == "approved")
+        .order_by(User.username.asc())
+        .all()
+    )
+    members = [
+        {
+            "id": u.id,
+            "username": u.username,
+            "role": m.role,
+            "eligible_for_calls": bool(
+                not u.is_superadmin and u.call_consent and u.phone and u.phone.strip()
+            ),
+        }
+        for u, m in rows
+    ]
+    return jsonify({"team": team.name, "members": members}), 200
+
+
+@app.route("/api/live/members/lookup", methods=["GET"])
+@login_required
+def live_lookup_member():
+    q = (request.args.get("query") or "").strip()
+    if not q:
+        return jsonify({"error": "Query is required."}), 400
+
+    if is_superadmin():
+        allowed_team_ids = [t.id for t in Team.query.filter_by(is_active=True).all()]
+    else:
+        allowed_team_ids = [
+            m.team_id for m in Membership.query.filter_by(user_id=current_user.id, status="active").all()
+        ]
+
+    if not allowed_team_ids:
+        return jsonify({"matches": [], "ambiguous": False}), 200
+
+    rows = (
+        db.session.query(User, Membership, Team)
+        .join(Membership, Membership.user_id == User.id)
+        .join(Team, Team.id == Membership.team_id)
+        .filter(
+            Membership.team_id.in_(allowed_team_ids),
+            Membership.status == "active",
+            User.status == "approved",
+            db.func.lower(User.username).contains(q.lower()),
+        )
+        .all()
+    )
+    matches = [
+        {
+            "id": u.id,
+            "username": u.username,
+            "team": t.name,
+            "role": m.role,
+            "eligible_for_calls": bool(
+                not u.is_superadmin and u.call_consent and u.phone and u.phone.strip()
+            ),
+        }
+        for u, m, t in rows
+    ]
+    return jsonify({"matches": matches, "ambiguous": len(matches) > 1}), 200
 
 # --------------------------------------------------
 # APPROVE REGISTRATION

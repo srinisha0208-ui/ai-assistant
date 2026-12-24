@@ -176,10 +176,11 @@ class DynamicCallingTests(unittest.TestCase):
         create_kwargs = mock_voice_client.auth_tokens.create.call_args.kwargs
         live_cfg = create_kwargs["config"].live_connect_constraints.config
         self.assertIsNotNone(live_cfg.tools)
-        self.assertEqual(
-            live_cfg.tools[0].function_declarations[0].name,
-            "initiate_team_call",
-        )
+        decl_names = [f.name for f in live_cfg.tools[0].function_declarations]
+        self.assertIn("list_teams", decl_names)
+        self.assertIn("list_team_members", decl_names)
+        self.assertIn("lookup_member", decl_names)
+        self.assertIn("initiate_team_call", decl_names)
 
     @patch("app.requests.post")
     def test_team_prefix_stripped_for_superadmin(self, mock_post):
@@ -227,6 +228,63 @@ class DynamicCallingTests(unittest.TestCase):
         )
         self.assertEqual(res.status_code, 201)
         self.assertEqual(res.get_json()["team"], "Gamma")
+
+    def test_live_db_tools_teams_members_and_lookup(self):
+        # Admin Alpha can see Team Alpha, not Team Beta
+        t_res = self.client.get("/api/live/teams")
+        self.assertEqual(t_res.status_code, 200)
+        team_names = [t["name"] for t in t_res.get_json()["teams"]]
+        self.assertIn("Team Alpha", team_names)
+        self.assertNotIn("Team Beta", team_names)
+
+        # List members of Team Alpha (no phone numbers exposed)
+        m_res = self.client.get("/api/live/teams/members?team=Team%20Alpha")
+        self.assertEqual(m_res.status_code, 200)
+        members = m_res.get_json()["members"]
+        self.assertTrue(any(m["username"] == "Sri" for m in members))
+        self.assertNotIn("phone", members[0])
+
+        # Cross-team member listing blocked
+        m_beta = self.client.get("/api/live/teams/members?team=Team%20Beta")
+        self.assertEqual(m_beta.status_code, 403)
+
+        # Lookup member
+        l_res = self.client.get("/api/live/members/lookup?query=Sri")
+        self.assertEqual(l_res.status_code, 200)
+        self.assertEqual(len(l_res.get_json()["matches"]), 1)
+        self.assertFalse(l_res.get_json()["ambiguous"])
+
+        # Unknown member
+        u_res = self.client.get("/api/live/members/lookup?query=NonExistent")
+        self.assertEqual(u_res.status_code, 200)
+        self.assertEqual(len(u_res.get_json()["matches"]), 0)
+
+    @patch("app.requests.post")
+    def test_no_consent_member_cannot_be_called(self, mock_post):
+        no_consent = User(
+            username="NoConsent",
+            email="nc@example.com",
+            password_hash="h",
+            status="approved",
+            call_consent=False,
+            phone="+919876522222",
+        )
+        db.session.add(no_consent)
+        db.session.flush()
+        db.session.add(Membership(user_id=no_consent.id, team_id=self.team_alpha.id, role="member", status="active"))
+        db.session.commit()
+
+        res = self.client.post(
+            "/api/dynamic-calls",
+            json={
+                "member_name": "NoConsent",
+                "team_name": "Team Alpha",
+                "question": "Status?",
+                "confirmed": True,
+            },
+        )
+        self.assertEqual(res.status_code, 404)
+        mock_post.assert_not_called()
 
 
 if __name__ == "__main__":
