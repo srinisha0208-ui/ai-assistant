@@ -1752,6 +1752,26 @@ def voice_token():
                 required=["query"],
             ),
         ),
+        types.FunctionDeclaration(
+            name="list_announcements",
+            description="List recent team announcements, their statuses, and recipient understanding results.",
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "team": types.Schema(type=types.Type.STRING, description="Optional team name or ID."),
+                },
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="list_dynamic_calls",
+            description="List recent dynamic two-way AI call history, statuses, and captured responses.",
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "team": types.Schema(type=types.Type.STRING, description="Optional team name or ID."),
+                },
+            ),
+        ),
     ]
     if can_call:
         db_tools.append(
@@ -1789,7 +1809,11 @@ def voice_token():
         )
     live_tools = [types.Tool(function_declarations=db_tools)]
     extra_instruction = (
-        " Use list_teams, list_team_members, and lookup_member to answer questions using real database data. "
+        " For questions about our workspace data (teams, members, announcements, announcement results, "
+        "or dynamic call history), always call the appropriate database tool (list_teams, list_team_members, "
+        "lookup_member, list_announcements, list_dynamic_calls) before answering, and never invent records. "
+        "If a query fails or returns no matches, clearly tell the user. "
+        "For general knowledge, greetings, or explanations, answer directly without calling database tools. "
     )
     if can_call:
         extra_instruction += (
@@ -3036,6 +3060,14 @@ def live_lookup_member():
     if not allowed_team_ids:
         return jsonify({"matches": [], "ambiguous": False}), 200
 
+    tokens = [t for t in q.lower().split() if t]
+    token_filters = [
+        db.or_(
+            db.func.lower(User.username).contains(t),
+            db.func.lower(User.email).contains(t),
+        )
+        for t in tokens
+    ]
     rows = (
         db.session.query(User, Membership, Team)
         .join(Membership, Membership.user_id == User.id)
@@ -3044,13 +3076,26 @@ def live_lookup_member():
             Membership.team_id.in_(allowed_team_ids),
             Membership.status == "active",
             User.status == "approved",
-            db.or_(
-                db.func.lower(User.username).contains(q.lower()),
-                db.func.lower(User.email).contains(q.lower()),
-            ),
+            db.and_(*token_filters),
         )
         .all()
     )
+    if not rows and len(tokens) > 1:
+        rows = (
+            db.session.query(User, Membership, Team)
+            .join(Membership, Membership.user_id == User.id)
+            .join(Team, Team.id == Membership.team_id)
+            .filter(
+                Membership.team_id.in_(allowed_team_ids),
+                Membership.status == "active",
+                User.status == "approved",
+                db.or_(
+                    db.func.lower(User.username).contains(tokens[0]),
+                    db.func.lower(User.email).contains(tokens[0]),
+                ),
+            )
+            .all()
+        )
     app.logger.info("live_lookup_member matches=%s", len(rows))
     matches = [
         {
@@ -3065,6 +3110,99 @@ def live_lookup_member():
         for u, m, t in rows
     ]
     return jsonify({"matches": matches, "ambiguous": len(matches) > 1}), 200
+
+
+@app.route("/api/live/announcements", methods=["GET"])
+@login_required
+def live_list_announcements():
+    team_arg = (request.args.get("team") or "").strip()
+    if is_superadmin():
+        allowed_team_ids = [t.id for t in Team.query.filter_by(is_active=True).all()]
+    else:
+        allowed_team_ids = [
+            m.team_id for m in Membership.query.filter_by(user_id=current_user.id, status="active").all()
+        ]
+
+    if team_arg:
+        team = Team.query.filter_by(id=int(team_arg), is_active=True).first() if team_arg.isdigit() else _find_active_team_by_name(team_arg)
+        if team is None:
+            return jsonify({"error": f"Team '{team_arg}' not found or inactive."}), 404
+        if not is_superadmin() and team.id not in allowed_team_ids:
+            return jsonify({"error": "Access denied to this team."}), 403
+        allowed_team_ids = [team.id]
+
+    if not allowed_team_ids:
+        return jsonify({"announcements": []}), 200
+
+    anns = (
+        Announcement.query.filter(Announcement.team_id.in_(allowed_team_ids))
+        .order_by(Announcement.created_at.desc())
+        .limit(10)
+        .all()
+    )
+    items = []
+    for a in anns:
+        recs = [
+            {
+                "username": r.user.username if r.user else f"User {r.user_id}",
+                "status": r.status,
+                "understood": r.understood,
+            }
+            for r in a.recipients
+        ]
+        items.append({
+            "id": a.id,
+            "status": a.status,
+            "message": a.message,
+            "recipient_count": len(recs),
+            "recipients": recs,
+        })
+    return jsonify({"announcements": items}), 200
+
+
+@app.route("/api/live/dynamic-calls", methods=["GET"])
+@login_required
+def live_list_dynamic_calls():
+    if not (is_team_admin() or is_superadmin()):
+        return jsonify({"error": "Admin privileges required."}), 403
+
+    team_arg = (request.args.get("team") or "").strip()
+    if is_superadmin():
+        allowed_team_ids = [t.id for t in Team.query.filter_by(is_active=True).all()]
+    else:
+        allowed_team_ids = [
+            m.team_id for m in Membership.query.filter_by(user_id=current_user.id, status="active").all()
+        ]
+
+    if team_arg:
+        team = Team.query.filter_by(id=int(team_arg), is_active=True).first() if team_arg.isdigit() else _find_active_team_by_name(team_arg)
+        if team is None:
+            return jsonify({"error": f"Team '{team_arg}' not found or inactive."}), 404
+        if not is_superadmin() and team.id not in allowed_team_ids:
+            return jsonify({"error": "Access denied to this team."}), 403
+        allowed_team_ids = [team.id]
+
+    if not allowed_team_ids:
+        return jsonify({"calls": []}), 200
+
+    calls = (
+        DynamicCallRequest.query.filter(DynamicCallRequest.team_id.in_(allowed_team_ids))
+        .order_by(DynamicCallRequest.created_at.desc())
+        .limit(10)
+        .all()
+    )
+    items = [
+        {
+            "id": c.id,
+            "team": c.team.name if c.team else None,
+            "recipient": c.target_user.username if c.target_user else f"User {c.target_user_id}",
+            "question": c.question,
+            "status": c.status,
+            "response_summary": c.response_summary,
+        }
+        for c in calls
+    ]
+    return jsonify({"calls": items}), 200
 
 # --------------------------------------------------
 # APPROVE REGISTRATION

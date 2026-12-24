@@ -180,6 +180,8 @@ class DynamicCallingTests(unittest.TestCase):
         self.assertIn("list_teams", decl_names)
         self.assertIn("list_team_members", decl_names)
         self.assertIn("lookup_member", decl_names)
+        self.assertIn("list_announcements", decl_names)
+        self.assertIn("list_dynamic_calls", decl_names)
         self.assertIn("initiate_team_call", decl_names)
 
     @patch("app.requests.post")
@@ -255,6 +257,11 @@ class DynamicCallingTests(unittest.TestCase):
         self.assertEqual(len(l_res.get_json()["matches"]), 1)
         self.assertFalse(l_res.get_json()["ambiguous"])
 
+        # Multi-token partial name lookup (e.g. 'Sri R' matches 'Sri')
+        l_multi = self.client.get("/api/live/members/lookup?query=Sri%20R")
+        self.assertEqual(l_multi.status_code, 200)
+        self.assertEqual(len(l_multi.get_json()["matches"]), 1)
+
         # Unknown member
         u_res = self.client.get("/api/live/members/lookup?query=NonExistent")
         self.assertEqual(u_res.status_code, 200)
@@ -286,6 +293,19 @@ class DynamicCallingTests(unittest.TestCase):
         )
         self.assertEqual(res.status_code, 404)
         mock_post.assert_not_called()
+
+    def test_live_announcements_and_dynamic_calls_endpoints(self):
+        a_res = self.client.get("/api/live/announcements")
+        self.assertEqual(a_res.status_code, 200)
+        self.assertIn("announcements", a_res.get_json())
+
+        d_res = self.client.get("/api/live/dynamic-calls")
+        self.assertEqual(d_res.status_code, 200)
+        self.assertIn("calls", d_res.get_json())
+
+        # Cross-team access blocked
+        x_res = self.client.get("/api/live/announcements?team=Team%20Beta")
+        self.assertEqual(x_res.status_code, 403)
 
 
 if __name__ == "__main__":
