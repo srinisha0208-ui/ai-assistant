@@ -506,7 +506,7 @@ class AnnouncementRecipient(BaseModel):
     )
 
     understood = db.Column(
-        db.Boolean,
+        db.String(255),
         nullable=True
     )
 
@@ -544,6 +544,21 @@ with app.app_context():
             if "provider_campaign_id" not in cols:
                 db.session.execute(
                     text("ALTER TABLE announcements ADD COLUMN provider_campaign_id VARCHAR(100)")
+                )
+                db.session.commit()
+        if "announcement_recipients" in inspector.get_table_names() and db.engine.dialect.name != "sqlite":
+            rec_cols = {c["name"]: c for c in inspector.get_columns("announcement_recipients")}
+            u_col = rec_cols.get("understood")
+            if u_col is not None and "BOOL" in str(u_col.get("type", "")).upper():
+                db.session.execute(
+                    text(
+                        "ALTER TABLE announcement_recipients "
+                        "ALTER COLUMN understood TYPE VARCHAR(255) "
+                        "USING CASE "
+                        "WHEN understood IS TRUE THEN 'Yes' "
+                        "WHEN understood IS FALSE THEN 'No' "
+                        "ELSE NULL END"
+                    )
                 )
                 db.session.commit()
     except Exception:
@@ -2474,17 +2489,18 @@ def taskvox_webhook():
 
         answer = collected.get("understood")
 
-        if isinstance(answer, str):
-            normalized_answer = answer.strip().lower()
+        if isinstance(answer, str) and answer.strip():
+            cleaned = answer.strip()
+            normalized_answer = cleaned.lower()
 
             if normalized_answer == "yes":
-                recipient.understood = True
+                recipient.understood = "Yes"
 
             elif normalized_answer == "no":
-                recipient.understood = False
+                recipient.understood = "No"
 
             else:
-                recipient.understood = None
+                recipient.understood = cleaned[:255]
 
         else:
             recipient.understood = None
@@ -3063,6 +3079,21 @@ with app.app_context():
             if "provider_campaign_id" not in cols:
                 db.session.execute(
                     text("ALTER TABLE announcements ADD COLUMN provider_campaign_id VARCHAR(100)")
+                )
+                db.session.commit()
+        if "announcement_recipients" in inspector.get_table_names() and db.engine.dialect.name != "sqlite":
+            rec_cols = {c["name"]: c for c in inspector.get_columns("announcement_recipients")}
+            u_col = rec_cols.get("understood")
+            if u_col is not None and "BOOL" in str(u_col.get("type", "")).upper():
+                db.session.execute(
+                    text(
+                        "ALTER TABLE announcement_recipients "
+                        "ALTER COLUMN understood TYPE VARCHAR(255) "
+                        "USING CASE "
+                        "WHEN understood IS TRUE THEN 'Yes' "
+                        "WHEN understood IS FALSE THEN 'No' "
+                        "ELSE NULL END"
+                    )
                 )
                 db.session.commit()
     except Exception:

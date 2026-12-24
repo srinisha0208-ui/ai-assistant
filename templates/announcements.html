@@ -543,7 +543,7 @@
                         {% else %}
                         {% set completed_cnt = announcement.recipients|selectattr('status', 'equalto', 'completed')|list|length %}
                         {% set failed_cnt = announcement.recipients|selectattr('status', 'equalto', 'failed')|list|length %}
-                        {% set understood_cnt = announcement.recipients|selectattr('understood', 'equalto', true)|list|length %}
+                        {% set understood_cnt = announcement.recipients|selectattr('understood', 'equalto', 'Yes')|list|length %}
                         — Completed: {{ completed_cnt }}, Failed: {{ failed_cnt }}, Understood: {{ understood_cnt }}
                         {% endif %}
                     </div>

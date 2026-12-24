@@ -311,10 +311,12 @@
 
                     {% if recipient.understood is none %}
                     Not recorded
-                    {% elif recipient.understood %}
-                    <span class="status completed">YES</span>
+                    {% elif recipient.understood|lower == 'yes' %}
+                    <span class="status completed">{{ recipient.understood }}</span>
+                    {% elif recipient.understood|lower == 'no' %}
+                    <span class="status failed">{{ recipient.understood }}</span>
                     {% else %}
-                    <span class="status failed">NO</span>
+                    <span class="status other">{{ recipient.understood }}</span>
                     {% endif %}
                 </div>
 

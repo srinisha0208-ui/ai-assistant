@@ -233,11 +233,11 @@ class TaskVoxIntegrationTests(unittest.TestCase):
         db.session.refresh(rec_2)
         self.assertEqual(rec_1.provider_call_id, "call_r1")
         self.assertEqual(rec_1.status, "completed")
-        self.assertIs(rec_1.understood, True)
+        self.assertEqual(rec_1.understood, "Yes")
 
         self.assertEqual(rec_2.provider_call_id, "call_r2")
         self.assertEqual(rec_2.status, "completed")
-        self.assertIs(rec_2.understood, False)
+        self.assertEqual(rec_2.understood, "No")
 
         # Duplicate webhook for recipient 1 ignored safely
         res_dup = self.client.post(
