@@ -1723,6 +1723,56 @@ def voice_token():
         }), 500
 
     now = datetime.now(timezone.utc)
+    can_call = is_team_admin() or is_superadmin()
+    live_tools = None
+    extra_instruction = ""
+    if can_call:
+        live_tools = [
+            types.Tool(
+                function_declarations=[
+                    types.FunctionDeclaration(
+                        name="initiate_team_call",
+                        description=(
+                            "Initiate a dynamic two-way AI phone call to an approved, "
+                            "consenting team member. Only call with confirmed=true after "
+                            "repeating the recipient, team, and question and receiving "
+                            "explicit administrator confirmation."
+                        ),
+                        parameters=types.Schema(
+                            type=types.Type.OBJECT,
+                            properties={
+                                "member_name": types.Schema(
+                                    type=types.Type.STRING,
+                                    description="Exact name of the team member to call.",
+                                ),
+                                "team_name": types.Schema(
+                                    type=types.Type.STRING,
+                                    description="Team name, if specified by the administrator.",
+                                ),
+                                "question": types.Schema(
+                                    type=types.Type.STRING,
+                                    description="Exact question to ask the team member.",
+                                ),
+                                "confirmed": types.Schema(
+                                    type=types.Type.BOOLEAN,
+                                    description="True only after the administrator explicitly confirms.",
+                                ),
+                            },
+                            required=["member_name", "question", "confirmed"],
+                        ),
+                    )
+                ]
+            )
+        ]
+        extra_instruction = (
+            " You can initiate team phone calls using the initiate_team_call tool. "
+            "When the administrator asks you to call a team member: "
+            "1) Extract the exact member_name, team_name (if given), and question. "
+            "2) If the recipient is unclear, ask to clarify and never substitute another name. "
+            "3) Before calling initiate_team_call with confirmed=true, repeat the recipient, team, "
+            "and exact question and ask for confirmation. "
+            "4) Only after confirmation, call initiate_team_call with confirmed=true."
+        )
 
     try:
         token = voice_client.auth_tokens.create(
@@ -1737,6 +1787,7 @@ def voice_token():
                         response_modalities=["AUDIO"],
                         input_audio_transcription=types.AudioTranscriptionConfig(),
                         output_audio_transcription=types.AudioTranscriptionConfig(),
+                        tools=live_tools,
 
                         speech_config=types.SpeechConfig(
                             voice_config=types.VoiceConfig(
@@ -1756,6 +1807,7 @@ def voice_token():
                             "Never use another name for yourself. "
                             "Understand and respond naturally in English and Tamil. "
                             "Always reply in the same language as the user."
+                            + extra_instruction
                         ),
                 ),
 
@@ -2748,6 +2800,14 @@ def create_dynamic_call():
     target_user, team, err = _resolve_call_recipient(current_user, member_name, team_name)
     if err:
         return jsonify({"error": err[0]}), err[1]
+
+    if body.get("confirmed") is False:
+        return jsonify({
+            "requires_confirmation": True,
+            "recipient": target_user.username,
+            "team": team.name,
+            "question": question.strip(),
+        }), 200
 
     api_key = os.getenv("TASKVOX_API_KEY", "").strip()
     agent_id = (os.getenv("TASKVOX_DYNAMIC_AGENT_ID") or os.getenv("TASKVOX_AGENT_ID") or "").strip()

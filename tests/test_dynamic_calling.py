@@ -150,6 +150,37 @@ class DynamicCallingTests(unittest.TestCase):
         self.assertIn("Administrator's question:", msg.content)
         self.assertIn("It is 80% complete.", msg.content)
 
+    @patch("app.requests.post")
+    def test_confirmation_required_before_calling(self, mock_post):
+        res = self.client.post(
+            "/api/dynamic-calls",
+            json={
+                "member_name": "Sri",
+                "team_name": "Team Alpha",
+                "question": "Can you tell me the current progress of our team project?",
+                "confirmed": False,
+            },
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.get_json()["requires_confirmation"])
+        mock_post.assert_not_called()
+
+    @patch("app.voice_client")
+    def test_voice_token_registers_initiate_team_call_tool(self, mock_voice_client):
+        mock_token = MagicMock()
+        mock_token.name = "ephemeral-token-123"
+        mock_voice_client.auth_tokens.create.return_value = mock_token
+
+        res = self.client.post("/voice/token")
+        self.assertEqual(res.status_code, 200)
+        create_kwargs = mock_voice_client.auth_tokens.create.call_args.kwargs
+        live_cfg = create_kwargs["config"].live_connect_constraints.config
+        self.assertIsNotNone(live_cfg.tools)
+        self.assertEqual(
+            live_cfg.tools[0].function_declarations[0].name,
+            "initiate_team_call",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1285,7 +1285,84 @@ async function saveVoiceTurnToHistory(userText, assistantText) {
     }
 }
 
+async function handleGeminiToolCall(toolCall) {
+    const calls = toolCall.functionCalls || [];
+    const responses = [];
+    for (const fc of calls) {
+        if (fc.name === "initiate_team_call") {
+            let result = { error: "Unknown error" };
+            try {
+                const args = fc.args || {};
+                const res = await fetch("/api/dynamic-calls", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        member_name: args.member_name,
+                        team_name: args.team_name || null,
+                        question: args.question,
+                        confirmed: args.confirmed,
+                        conversation_id: typeof activeConversationId !== "undefined" ? activeConversationId : null,
+                    }),
+                });
+                result = await res.json();
+                if (res.ok && result.id && result.status === "initiated") {
+                    pollDynamicCallResult(result.id);
+                }
+            } catch (err) {
+                result = { error: "Failed to reach dynamic calling backend." };
+            }
+            responses.push({
+                id: fc.id,
+                name: fc.name,
+                response: result,
+            });
+        }
+    }
+    if (responses.length > 0 && voiceSocket && voiceSocket.readyState === WebSocket.OPEN) {
+        voiceSocket.send(JSON.stringify({
+            toolResponse: { functionResponses: responses },
+        }));
+    }
+}
+
+function pollDynamicCallResult(callId) {
+    let attempts = 0;
+    const timer = setInterval(async () => {
+        attempts += 1;
+        if (attempts > 24) {
+            clearInterval(timer);
+            return;
+        }
+        try {
+            const res = await fetch(`/api/dynamic-calls/${callId}`);
+            if (!res.ok) return;
+            const data = await res.json();
+            if (["completed", "failed", "no_answer", "busy"].includes(data.status)) {
+                clearInterval(timer);
+                if (typeof loadMessages === "function" && typeof activeConversationId !== "undefined" && activeConversationId) {
+                    loadMessages(activeConversationId);
+                }
+                if (voiceSocket && voiceSocket.readyState === WebSocket.OPEN && data.gemini_live_summary) {
+                    voiceSocket.send(JSON.stringify({
+                        clientContent: {
+                            turns: [{ role: "user", parts: [{ text: `System update: ${data.gemini_live_summary}. Please summarize this for the administrator.` }] }],
+                            turnComplete: true,
+                        },
+                    }));
+                }
+            }
+        } catch (e) {
+            // ignore transient polling errors
+        }
+    }, 5000);
+}
+
 function handleGeminiMessage(data) {
+    if (data.toolCall) {
+        handleGeminiToolCall(data.toolCall);
+        return;
+    }
+
     const serverContent = data.serverContent;
     if (!serverContent) return;
 
