@@ -298,6 +298,53 @@ class TaskVoxIntegrationTests(unittest.TestCase):
         self.assertEqual(rec.status, "failed")
         self.assertIsNone(rec.understood)
 
+    @patch("app.requests.post")
+    def test_started_false_saves_campaign_id_and_retry_reuses_it(self, mock_post):
+        announcement = Announcement(
+            team_id=self.team.id,
+            created_by=self.admin.id,
+            message="TRAI window test",
+            status="draft",
+        )
+        db.session.add(announcement)
+        db.session.flush()
+        rec = AnnouncementRecipient(
+            announcement_id=announcement.id,
+            user_id=self.eligible_user_1.id,
+            status="pending",
+        )
+        db.session.add(rec)
+        db.session.commit()
+
+        # First attempt: campaign created (475a5b22) but started=False
+        resp_1 = MagicMock()
+        resp_1.status_code = 201
+        resp_1.json.return_value = {
+            "campaignId": "475a5b22",
+            "started": False,
+            "startError": "Calling is only allowed between 09:00-20:00 IST (TRAI rules).",
+        }
+        # Second attempt (retry): calls /campaigns/475a5b22/start
+        resp_2 = MagicMock()
+        resp_2.status_code = 200
+        resp_2.json.return_value = {"started": True}
+        mock_post.side_effect = [resp_1, resp_2]
+
+        res_1 = self.client.post(f"/admin/announcements/{announcement.id}/start")
+        self.assertEqual(res_1.status_code, 302)
+        db.session.refresh(announcement)
+        self.assertEqual(announcement.provider_campaign_id, "475a5b22")
+        self.assertEqual(announcement.status, "draft")
+
+        res_2 = self.client.post(f"/admin/announcements/{announcement.id}/start")
+        self.assertEqual(res_2.status_code, 302)
+        self.assertEqual(mock_post.call_count, 2)
+        self.assertTrue(
+            mock_post.call_args_list[1].args[0].endswith("/campaigns/475a5b22/start")
+        )
+        db.session.refresh(announcement)
+        self.assertEqual(announcement.status, "in_progress")
+
 
 if __name__ == "__main__":
     unittest.main()

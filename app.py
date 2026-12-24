@@ -2130,34 +2130,51 @@ def start_announcement_campaign(announcement_id):
             url_for("announcement_details", announcement_id=announcement.id)
         )
 
-    numbers_payload = [
-        {
-            "number": r.user.phone.strip(),
-            "variables": {
-                "announcement": announcement.message,
-            },
-        }
-        for r in eligible_recipients
-    ]
-
-    payload = {
-        "name": f"Announcement #{announcement.id}",
-        "agentId": agent_id,
-        "numbers": numbers_payload,
-        "autoStart": True,
-    }
+    existing_campaign_id = (announcement.provider_campaign_id or "").strip()
 
     try:
-        response = requests.post(
-            f"{api_base}/campaigns",
-            headers={
-                "X-API-Key": api_key,
-                "Content-Type": "application/json",
-                "Idempotency-Key": f"announcement-{announcement.id}",
-            },
-            json=payload,
-            timeout=20,
-        )
+        if existing_campaign_id:
+            app.logger.info(
+                "Retrying start for existing TaskVox campaign %s (announcement ID: %s)",
+                existing_campaign_id,
+                announcement.id,
+            )
+            response = requests.post(
+                f"{api_base}/campaigns/{existing_campaign_id}/start",
+                headers={
+                    "X-API-Key": api_key,
+                    "Content-Type": "application/json",
+                },
+                timeout=20,
+            )
+        else:
+            numbers_payload = [
+                {
+                    "number": r.user.phone.strip(),
+                    "variables": {
+                        "announcement": announcement.message,
+                    },
+                }
+                for r in eligible_recipients
+            ]
+
+            payload = {
+                "name": f"Announcement #{announcement.id}",
+                "agentId": agent_id,
+                "numbers": numbers_payload,
+                "autoStart": True,
+            }
+
+            response = requests.post(
+                f"{api_base}/campaigns",
+                headers={
+                    "X-API-Key": api_key,
+                    "Content-Type": "application/json",
+                    "Idempotency-Key": f"announcement-{announcement.id}",
+                },
+                json=payload,
+                timeout=20,
+            )
     except requests.RequestException:
         app.logger.exception(
             "TaskVox campaign request failed for announcement ID: %s",
@@ -2169,13 +2186,20 @@ def start_announcement_campaign(announcement_id):
         )
 
     if response.status_code not in (200, 201):
+        err_msg = f"HTTP {response.status_code}"
+        try:
+            err_json = response.json()
+            if isinstance(err_json, dict):
+                err_msg = err_json.get("error") or err_json.get("message") or err_msg
+        except ValueError:
+            pass
         app.logger.error(
-            "TaskVox campaign creation returned HTTP %s for announcement ID: %s",
-            response.status_code,
+            "TaskVox campaign request returned %s for announcement ID: %s",
+            err_msg,
             announcement.id,
         )
         flash(
-            f"TaskVox rejected the campaign request (HTTP {response.status_code}).",
+            f"TaskVox rejected the campaign request ({err_msg}).",
             "error",
         )
         return redirect(
@@ -2194,20 +2218,8 @@ def start_announcement_campaign(announcement_id):
             url_for("announcement_details", announcement_id=announcement.id)
         )
 
-    if isinstance(resp_data, dict) and resp_data.get("started") is False:
-        start_error = resp_data.get("startError") or "Campaign did not start."
-        app.logger.error(
-            "TaskVox campaign did not start for announcement ID %s: %s",
-            announcement.id,
-            start_error,
-        )
-        flash(f"TaskVox campaign could not be started: {start_error}", "error")
-        return redirect(
-            url_for("announcement_details", announcement_id=announcement.id)
-        )
-
-    campaign_id = None
-    if isinstance(resp_data, dict):
+    campaign_id = existing_campaign_id or None
+    if not campaign_id and isinstance(resp_data, dict):
         campaign_id = (
             resp_data.get("campaignId")
             or resp_data.get("campaign_id")
@@ -2229,6 +2241,23 @@ def start_announcement_campaign(announcement_id):
         )
 
     announcement.provider_campaign_id = str(campaign_id).strip()
+
+    if isinstance(resp_data, dict) and resp_data.get("started") is False:
+        start_error = resp_data.get("startError") or "Campaign did not start."
+        try:
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+        app.logger.error(
+            "TaskVox campaign %s did not start for announcement ID %s: %s",
+            announcement.provider_campaign_id,
+            announcement.id,
+            start_error,
+        )
+        flash(f"TaskVox campaign could not be started: {start_error}", "error")
+        return redirect(
+            url_for("announcement_details", announcement_id=announcement.id)
+        )
     announcement.status = "in_progress"
 
     for recipient in eligible_recipients:
