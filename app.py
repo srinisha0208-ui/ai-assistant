@@ -2746,20 +2746,24 @@ def _parse_voice_call_command(command_text):
 
 
 def _find_active_team_by_name(team_name):
-    """Find an active team by exact name, or without a leading 'Team ' prefix."""
+    """Find an active team by exact name, with or without a 'Team ' prefix."""
     cleaned = team_name.strip().lower()
-    team = Team.query.filter(
-        db.func.lower(Team.name) == cleaned,
-        Team.is_active.is_(True),
-    ).first()
-    if team is None and cleaned.startswith("team "):
+    candidates = [cleaned]
+    if cleaned.startswith("team "):
         without_prefix = cleaned[5:].strip()
         if without_prefix:
-            team = Team.query.filter(
-                db.func.lower(Team.name) == without_prefix,
-                Team.is_active.is_(True),
-            ).first()
-    return team
+            candidates.append(without_prefix)
+    else:
+        candidates.append(f"team {cleaned}")
+
+    for cand in candidates:
+        team = Team.query.filter(
+            db.func.lower(Team.name) == cand,
+            Team.is_active.is_(True),
+        ).first()
+        if team is not None:
+            return team
+    return None
 
 
 def _resolve_call_recipient(requester, member_name, team_name=None):
@@ -3007,6 +3011,11 @@ def live_list_team_members():
         }
         for u, m in rows
     ]
+    app.logger.info(
+        "live_list_team_members resolved team_id=%s members=%s",
+        team.id,
+        len(members),
+    )
     return jsonify({"team": team.name, "members": members}), 200
 
 
@@ -3035,10 +3044,14 @@ def live_lookup_member():
             Membership.team_id.in_(allowed_team_ids),
             Membership.status == "active",
             User.status == "approved",
-            db.func.lower(User.username).contains(q.lower()),
+            db.or_(
+                db.func.lower(User.username).contains(q.lower()),
+                db.func.lower(User.email).contains(q.lower()),
+            ),
         )
         .all()
     )
+    app.logger.info("live_lookup_member matches=%s", len(rows))
     matches = [
         {
             "id": u.id,

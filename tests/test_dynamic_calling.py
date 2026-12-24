@@ -208,6 +208,7 @@ class DynamicCallingTests(unittest.TestCase):
         db.session.commit()
 
         with self.client.session_transaction() as sess:
+            sess.clear()
             sess["_user_id"] = str(super_u.id)
             sess["_fresh"] = True
 
