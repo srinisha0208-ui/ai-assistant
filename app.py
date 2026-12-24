@@ -2403,23 +2403,30 @@ def taskvox_webhook():
     if recipient is None:
         campaign_id = data.get("campaign_id")
         to_number = data.get("to")
+        if not to_number and isinstance(data.get("lead"), dict):
+            to_number = data["lead"].get("phone")
         if (
             isinstance(campaign_id, str)
             and campaign_id.strip()
             and isinstance(to_number, str)
             and to_number.strip()
         ):
-            normalized_to = re.sub(r"[\s\-\(\)]", "", to_number.strip())
+            to_digits = re.sub(r"\D", "", to_number.strip())
             announcement = Announcement.query.filter_by(
                 provider_campaign_id=campaign_id.strip()
             ).first()
-            if announcement is not None:
+            if announcement is not None and to_digits:
                 for candidate in announcement.recipients:
                     if candidate.user and candidate.user.phone:
-                        cand_phone = re.sub(
-                            r"[\s\-\(\)]", "", candidate.user.phone.strip()
-                        )
-                        if cand_phone == normalized_to:
+                        cand_digits = re.sub(r"\D", "", candidate.user.phone.strip())
+                        if cand_digits and (
+                            cand_digits == to_digits
+                            or (
+                                len(cand_digits) >= 10
+                                and len(to_digits) >= 10
+                                and cand_digits[-10:] == to_digits[-10:]
+                            )
+                        ):
                             recipient = candidate
                             break
 

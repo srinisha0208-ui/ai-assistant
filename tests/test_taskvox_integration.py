@@ -211,13 +211,13 @@ class TaskVoxIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(res_1.status_code, 200)
 
-        # Recipient 2 matched via campaign_id + to -> No
+        # Recipient 2 matched via campaign_id + to (even with country code difference) -> No
         body_2 = json.dumps({
             "event": "call.completed",
             "data": {
                 "call_id": "call_r2",
                 "campaign_id": "camp_match_1",
-                "to": "+15550003333",
+                "to": "+915550003333",
                 "lead": {"collected_fields": {"understood": "No"}},
             },
         }).encode()
