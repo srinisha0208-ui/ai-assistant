@@ -181,6 +181,53 @@ class DynamicCallingTests(unittest.TestCase):
             "initiate_team_call",
         )
 
+    @patch("app.requests.post")
+    def test_team_prefix_stripped_for_superadmin(self, mock_post):
+        short_team = Team(name="Gamma", is_active=True)
+        db.session.add(short_team)
+        db.session.flush()
+        super_u = User(
+            username="super_u",
+            email="super@example.com",
+            password_hash="h",
+            status="approved",
+            is_superadmin=True,
+        )
+        hari = User(
+            username="Hari",
+            email="hari@example.com",
+            password_hash="h",
+            status="approved",
+            call_consent=True,
+            phone="+919876511111",
+        )
+        db.session.add_all([super_u, hari])
+        db.session.flush()
+        db.session.add(Membership(user_id=hari.id, team_id=short_team.id, role="member", status="active"))
+        db.session.commit()
+
+        with self.client.session_transaction() as sess:
+            sess["_user_id"] = str(super_u.id)
+            sess["_fresh"] = True
+
+        mock_resp = MagicMock()
+        mock_resp.status_code = 201
+        mock_resp.content = b'{"campaignId": "camp_gamma_1"}'
+        mock_resp.json.return_value = {"campaignId": "camp_gamma_1"}
+        mock_post.return_value = mock_resp
+
+        res = self.client.post(
+            "/api/dynamic-calls",
+            json={
+                "member_name": "Hari",
+                "team_name": "Team Gamma",
+                "question": "Can you tell me the current progress of our team project?",
+                "confirmed": True,
+            },
+        )
+        self.assertEqual(res.status_code, 201)
+        self.assertEqual(res.get_json()["team"], "Gamma")
+
 
 if __name__ == "__main__":
     unittest.main()

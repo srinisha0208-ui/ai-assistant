@@ -2719,14 +2719,28 @@ def _parse_voice_call_command(command_text):
     return None, None, None
 
 
+def _find_active_team_by_name(team_name):
+    """Find an active team by exact name, or without a leading 'Team ' prefix."""
+    cleaned = team_name.strip().lower()
+    team = Team.query.filter(
+        db.func.lower(Team.name) == cleaned,
+        Team.is_active.is_(True),
+    ).first()
+    if team is None and cleaned.startswith("team "):
+        without_prefix = cleaned[5:].strip()
+        if without_prefix:
+            team = Team.query.filter(
+                db.func.lower(Team.name) == without_prefix,
+                Team.is_active.is_(True),
+            ).first()
+    return team
+
+
 def _resolve_call_recipient(requester, member_name, team_name=None):
     """Resolve an eligible, consenting recipient enforcing strict team isolation."""
     if requester.is_superadmin:
         if team_name:
-            team = Team.query.filter(
-                db.func.lower(Team.name) == team_name.strip().lower(),
-                Team.is_active.is_(True),
-            ).first()
+            team = _find_active_team_by_name(team_name)
             if team is None:
                 return None, None, (f"Team '{team_name}' not found or inactive.", 404)
             allowed_team_ids = [team.id]
@@ -2741,10 +2755,7 @@ def _resolve_call_recipient(requester, member_name, team_name=None):
         if not allowed_team_ids:
             return None, None, ("You do not belong to any active team.", 403)
         if team_name:
-            requested_team = Team.query.filter(
-                db.func.lower(Team.name) == team_name.strip().lower(),
-                Team.is_active.is_(True),
-            ).first()
+            requested_team = _find_active_team_by_name(team_name)
             if requested_team is None or requested_team.id not in allowed_team_ids:
                 return None, None, ("Cross-team calls are not permitted.", 403)
             allowed_team_ids = [requested_team.id]
