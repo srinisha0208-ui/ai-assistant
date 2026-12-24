@@ -1,0 +1,303 @@
+import hashlib
+import hmac
+import json
+import os
+import unittest
+from unittest.mock import MagicMock, patch
+
+os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
+os.environ.setdefault("SECRET_KEY", "test-secret-key")
+os.environ["TASKVOX_API_KEY"] = "test-api-key"
+os.environ["TASKVOX_AGENT_ID"] = "test-luna-agent-id"
+os.environ["TASKVOX_WEBHOOK_SECRET"] = "test-webhook-secret"
+
+from app import (
+    Announcement,
+    AnnouncementRecipient,
+    Membership,
+    Team,
+    User,
+    app,
+    db,
+)
+
+
+class TaskVoxIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        app.config["TESTING"] = True
+        app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///:memory:"
+        self.client = app.test_client()
+        self.ctx = app.app_context()
+        self.ctx.push()
+        db.create_all()
+
+        self.admin = User(
+            username="superadmin",
+            email="admin@example.com",
+            password_hash="test-hash",
+            status="approved",
+            is_superadmin=True,
+        )
+        self.team = Team(name="Alpha", is_active=True)
+        db.session.add_all([self.admin, self.team])
+        db.session.flush()
+
+        self.eligible_user_1 = User(
+            username="alice",
+            email="alice@example.com",
+            password_hash="test-hash",
+            status="approved",
+            is_superadmin=False,
+            call_consent=True,
+            phone="+15550001111",
+        )
+        self.eligible_user_2 = User(
+            username="charlie",
+            email="charlie@example.com",
+            password_hash="test-hash",
+            status="approved",
+            is_superadmin=False,
+            call_consent=True,
+            phone="+15550003333",
+        )
+        self.no_consent_user = User(
+            username="bob",
+            email="bob@example.com",
+            password_hash="test-hash",
+            status="approved",
+            is_superadmin=False,
+            call_consent=False,
+            phone="+15550002222",
+        )
+        db.session.add_all([
+            self.eligible_user_1,
+            self.eligible_user_2,
+            self.no_consent_user,
+        ])
+        db.session.flush()
+
+        db.session.add_all([
+            Membership(user_id=self.eligible_user_1.id, team_id=self.team.id, status="active"),
+            Membership(user_id=self.eligible_user_2.id, team_id=self.team.id, status="active"),
+            Membership(user_id=self.no_consent_user.id, team_id=self.team.id, status="active"),
+        ])
+        db.session.commit()
+
+        with self.client.session_transaction() as sess:
+            sess["_user_id"] = str(self.admin.id)
+            sess["_fresh"] = True
+
+    def tearDown(self):
+        db.session.remove()
+        db.drop_all()
+        self.ctx.pop()
+
+    def _sign(self, body_bytes):
+        return hmac.new(
+            b"test-webhook-secret",
+            body_bytes,
+            hashlib.sha256,
+        ).hexdigest()
+
+    @patch("app.requests.post")
+    def test_documented_campaign_payload_and_idempotency(self, mock_post):
+        announcement = Announcement(
+            team_id=self.team.id,
+            created_by=self.admin.id,
+            message="Exact admin announcement.",
+            status="draft",
+        )
+        db.session.add(announcement)
+        db.session.flush()
+        rec_1 = AnnouncementRecipient(
+            announcement_id=announcement.id,
+            user_id=self.eligible_user_1.id,
+            status="pending",
+        )
+        rec_2 = AnnouncementRecipient(
+            announcement_id=announcement.id,
+            user_id=self.eligible_user_2.id,
+            status="pending",
+        )
+        rec_no_consent = AnnouncementRecipient(
+            announcement_id=announcement.id,
+            user_id=self.no_consent_user.id,
+            status="pending",
+        )
+        db.session.add_all([rec_1, rec_2, rec_no_consent])
+        db.session.commit()
+
+        mock_resp = MagicMock()
+        mock_resp.status_code = 201
+        mock_resp.json.return_value = {"campaignId": "camp_doc_123"}
+        mock_post.return_value = mock_resp
+
+        res = self.client.post(f"/admin/announcements/{announcement.id}/start")
+        self.assertEqual(res.status_code, 302)
+        mock_post.assert_called_once()
+
+        sent_json = mock_post.call_args.kwargs["json"]
+        self.assertEqual(sent_json["name"], f"Announcement #{announcement.id}")
+        self.assertEqual(sent_json["agentId"], "test-luna-agent-id")
+        self.assertIs(sent_json["autoStart"], True)
+        self.assertEqual(len(sent_json["numbers"]), 2)
+        self.assertEqual(sent_json["numbers"][0]["number"], "+15550001111")
+        self.assertEqual(
+            sent_json["numbers"][0]["variables"]["announcement"],
+            "Exact admin announcement.",
+        )
+
+        db.session.refresh(announcement)
+        db.session.refresh(rec_1)
+        db.session.refresh(rec_2)
+        self.assertEqual(announcement.status, "in_progress")
+        self.assertEqual(announcement.provider_campaign_id, "camp_doc_123")
+        self.assertEqual(rec_1.status, "initiated")
+        self.assertEqual(rec_2.status, "initiated")
+
+        # Idempotency: second start must not call TaskVox again
+        res2 = self.client.post(f"/admin/announcements/{announcement.id}/start")
+        self.assertEqual(res2.status_code, 302)
+        self.assertEqual(mock_post.call_count, 1)
+
+    def test_webhook_individual_matching_and_campaign_completed(self):
+        announcement = Announcement(
+            team_id=self.team.id,
+            created_by=self.admin.id,
+            message="Test message",
+            status="in_progress",
+            provider_campaign_id="camp_match_1",
+        )
+        db.session.add(announcement)
+        db.session.flush()
+        rec_1 = AnnouncementRecipient(
+            announcement_id=announcement.id,
+            user_id=self.eligible_user_1.id,
+            status="initiated",
+        )
+        rec_2 = AnnouncementRecipient(
+            announcement_id=announcement.id,
+            user_id=self.eligible_user_2.id,
+            status="initiated",
+        )
+        db.session.add_all([rec_1, rec_2])
+        db.session.commit()
+
+        # Invalid signature rejected
+        bad_body = json.dumps({"event": "call.completed", "data": {"call_id": "c1"}}).encode()
+        res_bad = self.client.post(
+            "/taskvox/webhook",
+            data=bad_body,
+            headers={"X-TaskVox-Signature": "invalid"},
+            content_type="application/json",
+        )
+        self.assertEqual(res_bad.status_code, 401)
+
+        # Recipient 1 matched via campaign_id + to -> Yes
+        body_1 = json.dumps({
+            "event": "call.completed",
+            "data": {
+                "call_id": "call_r1",
+                "campaign_id": "camp_match_1",
+                "to": "+15550001111",
+                "lead": {"collected_fields": {"understood": "Yes"}},
+            },
+        }).encode()
+        res_1 = self.client.post(
+            "/taskvox/webhook",
+            data=body_1,
+            headers={"X-TaskVox-Signature": self._sign(body_1)},
+            content_type="application/json",
+        )
+        self.assertEqual(res_1.status_code, 200)
+
+        # Recipient 2 matched via campaign_id + to -> No
+        body_2 = json.dumps({
+            "event": "call.completed",
+            "data": {
+                "call_id": "call_r2",
+                "campaign_id": "camp_match_1",
+                "to": "+15550003333",
+                "lead": {"collected_fields": {"understood": "No"}},
+            },
+        }).encode()
+        res_2 = self.client.post(
+            "/taskvox/webhook",
+            data=body_2,
+            headers={"X-TaskVox-Signature": self._sign(body_2)},
+            content_type="application/json",
+        )
+        self.assertEqual(res_2.status_code, 200)
+
+        db.session.refresh(rec_1)
+        db.session.refresh(rec_2)
+        self.assertEqual(rec_1.provider_call_id, "call_r1")
+        self.assertEqual(rec_1.status, "completed")
+        self.assertIs(rec_1.understood, True)
+
+        self.assertEqual(rec_2.provider_call_id, "call_r2")
+        self.assertEqual(rec_2.status, "completed")
+        self.assertIs(rec_2.understood, False)
+
+        # Duplicate webhook for recipient 1 ignored safely
+        res_dup = self.client.post(
+            "/taskvox/webhook",
+            data=body_1,
+            headers={"X-TaskVox-Signature": self._sign(body_1)},
+            content_type="application/json",
+        )
+        self.assertEqual(res_dup.status_code, 200)
+        self.assertTrue(res_dup.get_json()["duplicate"])
+
+        # campaign.completed marks announcement completed
+        body_camp = json.dumps({
+            "event": "campaign.completed",
+            "data": {"campaign_id": "camp_match_1"},
+        }).encode()
+        res_camp = self.client.post(
+            "/taskvox/webhook",
+            data=body_camp,
+            headers={"X-TaskVox-Signature": self._sign(body_camp)},
+            content_type="application/json",
+        )
+        self.assertEqual(res_camp.status_code, 200)
+        db.session.refresh(announcement)
+        self.assertEqual(announcement.status, "completed")
+
+    def test_webhook_call_failed(self):
+        announcement = Announcement(
+            team_id=self.team.id,
+            created_by=self.admin.id,
+            message="Test message",
+            status="in_progress",
+            provider_campaign_id="camp_fail_1",
+        )
+        db.session.add(announcement)
+        db.session.flush()
+        rec = AnnouncementRecipient(
+            announcement_id=announcement.id,
+            user_id=self.eligible_user_1.id,
+            status="initiated",
+            provider_call_id="call_fail_1",
+        )
+        db.session.add(rec)
+        db.session.commit()
+
+        body = json.dumps({
+            "event": "call.failed",
+            "data": {"call_id": "call_fail_1"},
+        }).encode()
+        res = self.client.post(
+            "/taskvox/webhook",
+            data=body,
+            headers={"X-TaskVox-Signature": self._sign(body)},
+            content_type="application/json",
+        )
+        self.assertEqual(res.status_code, 200)
+        db.session.refresh(rec)
+        self.assertEqual(rec.status, "failed")
+        self.assertIsNone(rec.understood)
+
+
+if __name__ == "__main__":
+    unittest.main()

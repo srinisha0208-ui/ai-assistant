@@ -540,6 +540,11 @@
 
                         {% if announcement.recipients|length == 0 %}
                         <span style="color:#fbbf24;"> — No eligible recipients</span>
+                        {% else %}
+                        {% set completed_cnt = announcement.recipients|selectattr('status', 'equalto', 'completed')|list|length %}
+                        {% set failed_cnt = announcement.recipients|selectattr('status', 'equalto', 'failed')|list|length %}
+                        {% set understood_cnt = announcement.recipients|selectattr('understood', 'equalto', true)|list|length %}
+                        — Completed: {{ completed_cnt }}, Failed: {{ failed_cnt }}, Understood: {{ understood_cnt }}
                         {% endif %}
                     </div>
 

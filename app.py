@@ -8,6 +8,7 @@ import json
 import urllib.request
 import hmac
 import hashlib
+import requests
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from typing import TYPE_CHECKING, Any
@@ -449,6 +450,12 @@ class Announcement(BaseModel):
         default="draft"
     )
 
+    provider_campaign_id = db.Column(
+        db.String(100),
+        nullable=True,
+        index=True
+    )
+
     created_at = db.Column(
         db.DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
@@ -529,6 +536,19 @@ class AnnouncementRecipient(BaseModel):
 # This does not migrate existing tables.
 with app.app_context():
     db.create_all()
+    try:
+        from sqlalchemy import inspect, text
+        inspector = inspect(db.engine)
+        if "announcements" in inspector.get_table_names():
+            cols = {c["name"] for c in inspector.get_columns("announcements")}
+            if "provider_campaign_id" not in cols:
+                db.session.execute(
+                    text("ALTER TABLE announcements ADD COLUMN provider_campaign_id VARCHAR(100)")
+                )
+                db.session.commit()
+    except Exception:
+        db.session.rollback()
+        app.logger.exception("Failed to migrate announcements.provider_campaign_id column.")
 
 
 # --------------------------------------------------
@@ -2050,10 +2070,204 @@ def delete_announcement(announcement_id):
     )
 
 
+def _is_recipient_eligible(user, team_id):
+    """Verify user is approved, active in team, has phone, and gave call consent."""
+    if user is None or user.status != "approved" or user.is_superadmin:
+        return False
+    if not user.call_consent or not (user.phone and user.phone.strip()):
+        return False
+    membership = Membership.query.filter_by(
+        user_id=user.id,
+        team_id=team_id,
+        status="active",
+    ).first()
+    return membership is not None
+
+
+@app.route(
+    "/admin/announcements/<int:announcement_id>/start",
+    methods=["POST"]
+)
+@login_required
+@superadmin_required
+def start_announcement_campaign(announcement_id):
+    announcement = db.get_or_404(Announcement, announcement_id)
+
+    # Idempotency: only draft announcements can be started.
+    if announcement.status != "draft":
+        flash(
+            "This announcement campaign has already been started or completed.",
+            "error",
+        )
+        return redirect(
+            url_for("announcement_details", announcement_id=announcement.id)
+        )
+
+    api_key = os.getenv("TASKVOX_API_KEY", "").strip()
+    agent_id = os.getenv("TASKVOX_AGENT_ID", "").strip()
+    api_base = os.getenv("TASKVOX_API_BASE_URL", "https://taskvox.in/api").rstrip("/")
+
+    if not api_key or not agent_id:
+        app.logger.error("TaskVox API configuration is incomplete.")
+        flash("TaskVox API is not configured.", "error")
+        return redirect(
+            url_for("announcement_details", announcement_id=announcement.id)
+        )
+
+    eligible_recipients = [
+        r for r in announcement.recipients
+        if r.status == "pending"
+        and r.provider_call_id is None
+        and _is_recipient_eligible(r.user, announcement.team_id)
+    ]
+
+    if not eligible_recipients:
+        flash(
+            "No eligible consenting recipients with valid phone numbers found.",
+            "error",
+        )
+        return redirect(
+            url_for("announcement_details", announcement_id=announcement.id)
+        )
+
+    numbers_payload = [
+        {
+            "number": r.user.phone.strip(),
+            "variables": {
+                "announcement": announcement.message,
+            },
+        }
+        for r in eligible_recipients
+    ]
+
+    payload = {
+        "name": f"Announcement #{announcement.id}",
+        "agentId": agent_id,
+        "numbers": numbers_payload,
+        "autoStart": True,
+    }
+
+    try:
+        response = requests.post(
+            f"{api_base}/campaigns",
+            headers={
+                "X-API-Key": api_key,
+                "Content-Type": "application/json",
+                "Idempotency-Key": f"announcement-{announcement.id}",
+            },
+            json=payload,
+            timeout=20,
+        )
+    except requests.RequestException:
+        app.logger.exception(
+            "TaskVox campaign request failed for announcement ID: %s",
+            announcement.id,
+        )
+        flash("Failed to connect to TaskVox API. No calls were started.", "error")
+        return redirect(
+            url_for("announcement_details", announcement_id=announcement.id)
+        )
+
+    if response.status_code not in (200, 201):
+        app.logger.error(
+            "TaskVox campaign creation returned HTTP %s for announcement ID: %s",
+            response.status_code,
+            announcement.id,
+        )
+        flash(
+            f"TaskVox rejected the campaign request (HTTP {response.status_code}).",
+            "error",
+        )
+        return redirect(
+            url_for("announcement_details", announcement_id=announcement.id)
+        )
+
+    try:
+        resp_data = response.json()
+    except ValueError:
+        app.logger.error(
+            "TaskVox returned non-JSON response for announcement ID: %s",
+            announcement.id,
+        )
+        flash("TaskVox returned an invalid response.", "error")
+        return redirect(
+            url_for("announcement_details", announcement_id=announcement.id)
+        )
+
+    if isinstance(resp_data, dict) and resp_data.get("started") is False:
+        start_error = resp_data.get("startError") or "Campaign did not start."
+        app.logger.error(
+            "TaskVox campaign did not start for announcement ID %s: %s",
+            announcement.id,
+            start_error,
+        )
+        flash(f"TaskVox campaign could not be started: {start_error}", "error")
+        return redirect(
+            url_for("announcement_details", announcement_id=announcement.id)
+        )
+
+    campaign_id = None
+    if isinstance(resp_data, dict):
+        campaign_id = (
+            resp_data.get("campaignId")
+            or resp_data.get("campaign_id")
+            or resp_data.get("id")
+        )
+        if not campaign_id and isinstance(resp_data.get("campaign"), dict):
+            campaign_id = resp_data["campaign"].get("id")
+        if not campaign_id and isinstance(resp_data.get("data"), dict):
+            campaign_id = resp_data["data"].get("id")
+
+    if not campaign_id:
+        app.logger.error(
+            "TaskVox campaign response missing campaign ID for announcement ID: %s",
+            announcement.id,
+        )
+        flash("TaskVox did not return a campaign ID.", "error")
+        return redirect(
+            url_for("announcement_details", announcement_id=announcement.id)
+        )
+
+    announcement.provider_campaign_id = str(campaign_id).strip()
+    announcement.status = "in_progress"
+
+    for recipient in eligible_recipients:
+        recipient.status = "initiated"
+
+    try:
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        app.logger.exception(
+            "Failed to save TaskVox campaign state for announcement ID: %s",
+            announcement.id,
+        )
+        flash("Campaign started, but saving status failed.", "error")
+        return redirect(
+            url_for("announcement_details", announcement_id=announcement.id)
+        )
+
+    app.logger.info(
+        "TaskVox campaign started for announcement ID: %s, recipients: %s",
+        announcement.id,
+        len(eligible_recipients),
+    )
+    flash(
+        f"TaskVox campaign started for {len(eligible_recipients)} recipient(s).",
+        "success",
+    )
+    return redirect(
+        url_for("announcement_details", announcement_id=announcement.id)
+    )
+
+
 
 # --------------------------------------------------
 # TASKVOX WEBHOOK
 # --------------------------------------------------
+
+_PROCESSED_TASKVOX_DELIVERIES = set()
+
 
 @app.route("/taskvox/webhook", methods=["POST"])
 def taskvox_webhook():
@@ -2078,6 +2292,11 @@ def taskvox_webhook():
         app.logger.warning("Invalid TaskVox webhook signature.")
         return jsonify({"error": "Invalid signature"}), 401
 
+    delivery_id = (request.headers.get("X-TaskVox-Delivery") or "").strip()
+    if delivery_id and delivery_id in _PROCESSED_TASKVOX_DELIVERIES:
+        app.logger.info("Duplicate TaskVox delivery ignored.")
+        return jsonify({"ok": True, "duplicate": True}), 200
+
     # Parse JSON
     try:
         payload = json.loads(raw_body.decode("utf-8"))
@@ -2098,7 +2317,7 @@ def taskvox_webhook():
             "message": "TaskVox webhook connection verified."
         }), 200
 
-    if event not in ("call.completed", "call.failed"):
+    if event not in ("call.completed", "call.failed", "campaign.completed"):
         app.logger.info("Ignoring unsupported TaskVox event: %s", event)
         return jsonify({
             "ok": True,
@@ -2110,6 +2329,34 @@ def taskvox_webhook():
     if not isinstance(data, dict):
         return jsonify({"error": "Invalid event data"}), 400
 
+    if event == "campaign.completed":
+        campaign_id = data.get("campaign_id") or data.get("id")
+        if not isinstance(campaign_id, str) or not campaign_id.strip():
+            app.logger.warning("TaskVox campaign.completed event missing campaign ID.")
+            return jsonify({"error": "Missing campaign ID"}), 400
+
+        announcement = Announcement.query.filter_by(
+            provider_campaign_id=campaign_id.strip()
+        ).first()
+        if announcement is None:
+            app.logger.warning("No announcement matched TaskVox campaign ID.")
+            return jsonify({"ok": True, "matched": False}), 200
+
+        if announcement.status != "completed":
+            announcement.status = "completed"
+            try:
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+                app.logger.exception("TaskVox campaign.completed DB update failed.")
+                return jsonify({"error": "Database update failed"}), 500
+
+        return jsonify({
+            "ok": True,
+            "matched": True,
+            "status": announcement.status,
+        }), 200
+
     # Read provider call ID
     call_id = data.get("call_id")
 
@@ -2119,10 +2366,33 @@ def taskvox_webhook():
 
     call_id = call_id.strip()
 
-    # Match only an already-associated recipient.
+    # Match by provider_call_id first, then fallback to (campaign_id, to).
     recipient = AnnouncementRecipient.query.filter_by(
         provider_call_id=call_id
     ).first()
+
+    if recipient is None:
+        campaign_id = data.get("campaign_id")
+        to_number = data.get("to")
+        if (
+            isinstance(campaign_id, str)
+            and campaign_id.strip()
+            and isinstance(to_number, str)
+            and to_number.strip()
+        ):
+            normalized_to = re.sub(r"[\s\-\(\)]", "", to_number.strip())
+            announcement = Announcement.query.filter_by(
+                provider_campaign_id=campaign_id.strip()
+            ).first()
+            if announcement is not None:
+                for candidate in announcement.recipients:
+                    if candidate.user and candidate.user.phone:
+                        cand_phone = re.sub(
+                            r"[\s\-\(\)]", "", candidate.user.phone.strip()
+                        )
+                        if cand_phone == normalized_to:
+                            recipient = candidate
+                            break
 
     if recipient is None:
         app.logger.warning(
@@ -2132,6 +2402,9 @@ def taskvox_webhook():
             "ok": True,
             "matched": False
         }), 200
+
+    if not recipient.provider_call_id:
+        recipient.provider_call_id = call_id
     # Avoid processing an already completed recipient again.
     if recipient.status in ("completed", "failed"):
         app.logger.info(
@@ -2189,6 +2462,11 @@ def taskvox_webhook():
         return jsonify({
             "error": "Database update failed"
         }), 500
+
+    if delivery_id:
+        if len(_PROCESSED_TASKVOX_DELIVERIES) >= 1000:
+            _PROCESSED_TASKVOX_DELIVERIES.clear()
+        _PROCESSED_TASKVOX_DELIVERIES.add(delivery_id)
 
     app.logger.info(
         "TaskVox recipient result updated. Recipient ID: %s",
@@ -2741,6 +3019,19 @@ class TelegramAccess(BaseModel):
 
 with app.app_context():
     db.create_all()
+    try:
+        from sqlalchemy import inspect, text
+        inspector = inspect(db.engine)
+        if "announcements" in inspector.get_table_names():
+            cols = {c["name"] for c in inspector.get_columns("announcements")}
+            if "provider_campaign_id" not in cols:
+                db.session.execute(
+                    text("ALTER TABLE announcements ADD COLUMN provider_campaign_id VARCHAR(100)")
+                )
+                db.session.commit()
+    except Exception:
+        db.session.rollback()
+        app.logger.exception("Failed to migrate announcements.provider_campaign_id column.")
 
 
 def has_telegram_access(user):
