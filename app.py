@@ -2306,6 +2306,37 @@ def start_announcement_campaign(announcement_id):
 
 
 
+def _extract_understood_response(data):
+    """Extract the recipient's actual understanding response (max 255 chars)."""
+    lead = data.get("lead") if isinstance(data, dict) else None
+    collected = lead.get("collected_fields") if isinstance(lead, dict) else None
+    answer = collected.get("understood") if isinstance(collected, dict) else None
+
+    if isinstance(answer, bool):
+        return "Yes" if answer else "No"
+    if isinstance(answer, str):
+        cleaned = answer.strip()
+        return cleaned[:255] if cleaned else None
+    if answer is not None and not isinstance(answer, (dict, list)):
+        cleaned = str(answer).strip()
+        return cleaned[:255] if cleaned else None
+
+    transcript = data.get("transcript") if isinstance(data, dict) else None
+    if isinstance(transcript, list):
+        asked_idx = None
+        for idx, turn in enumerate(transcript):
+            if not isinstance(turn, dict):
+                continue
+            role = str(turn.get("role") or turn.get("speaker") or "").strip().lower()
+            text_val = str(turn.get("text") or turn.get("content") or "").strip()
+            if role in ("agent", "assistant", "bot") and "understand" in text_val.lower():
+                asked_idx = idx
+            elif asked_idx is not None and idx > asked_idx and role in ("user", "customer", "recipient", "human"):
+                return text_val[:255] if text_val else None
+
+    return None
+
+
 # --------------------------------------------------
 # TASKVOX WEBHOOK
 # --------------------------------------------------
@@ -2477,33 +2508,7 @@ def taskvox_webhook():
     elif event == "call.completed":
 
         recipient.status = "completed"
-
-        lead = data.get("lead")
-        collected = {}
-
-        if isinstance(lead, dict):
-            collected_data = lead.get("collected_fields")
-
-            if isinstance(collected_data, dict):
-                collected = collected_data
-
-        answer = collected.get("understood")
-
-        if isinstance(answer, str) and answer.strip():
-            cleaned = answer.strip()
-            normalized_answer = cleaned.lower()
-
-            if normalized_answer == "yes":
-                recipient.understood = "Yes"
-
-            elif normalized_answer == "no":
-                recipient.understood = "No"
-
-            else:
-                recipient.understood = cleaned[:255]
-
-        else:
-            recipient.understood = None
+        recipient.understood = _extract_understood_response(data)
 
     try:
         db.session.commit()

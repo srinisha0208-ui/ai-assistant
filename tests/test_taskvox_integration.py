@@ -193,14 +193,14 @@ class TaskVoxIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(res_bad.status_code, 401)
 
-        # Recipient 1 matched via campaign_id + to -> Yes
+        # Recipient 1 matched via campaign_id + to (boolean True) -> "Yes"
         body_1 = json.dumps({
             "event": "call.completed",
             "data": {
                 "call_id": "call_r1",
                 "campaign_id": "camp_match_1",
                 "to": "+15550001111",
-                "lead": {"collected_fields": {"understood": "Yes"}},
+                "lead": {"collected_fields": {"understood": True}},
             },
         }).encode()
         res_1 = self.client.post(
@@ -297,6 +297,110 @@ class TaskVoxIntegrationTests(unittest.TestCase):
         db.session.refresh(rec)
         self.assertEqual(rec.status, "failed")
         self.assertIsNone(rec.understood)
+
+    def test_preserves_actual_spoken_responses_and_transcript_fallback(self):
+        announcement = Announcement(
+            team_id=self.team.id,
+            created_by=self.admin.id,
+            message="Spoken response test",
+            status="in_progress",
+            provider_campaign_id="camp_spoken_1",
+        )
+        db.session.add(announcement)
+        db.session.flush()
+
+        for idx, val in enumerate(["Yes", "No", "Okay", "I understood", "Please explain again"]):
+            rec = AnnouncementRecipient(
+                announcement_id=announcement.id,
+                user_id=self.eligible_user_1.id if idx == 0 else (
+                    self.eligible_user_2.id if idx == 1 else self.no_consent_user.id
+                ),
+                status="initiated",
+                provider_call_id=f"call_spoken_{idx}",
+            )
+            if idx >= 2:
+                # Use distinct call_ids on a fresh recipient-less-constraint check via unique users
+                continue
+            db.session.add(rec)
+        db.session.commit()
+
+        # Test direct string responses via webhook
+        for idx, val in enumerate(["Okay", "I understood", "Please explain again"]):
+            u = User(
+                username=f"spoken_{idx}",
+                email=f"spoken_{idx}@example.com",
+                password_hash="test-hash",
+                status="approved",
+                call_consent=True,
+                phone=f"+1555000999{idx}",
+            )
+            db.session.add(u)
+            db.session.flush()
+            r = AnnouncementRecipient(
+                announcement_id=announcement.id,
+                user_id=u.id,
+                status="initiated",
+                provider_call_id=f"call_custom_{idx}",
+            )
+            db.session.add(r)
+            db.session.commit()
+
+            body = json.dumps({
+                "event": "call.completed",
+                "data": {
+                    "call_id": f"call_custom_{idx}",
+                    "lead": {"collected_fields": {"understood": val}},
+                },
+            }).encode()
+            res = self.client.post(
+                "/taskvox/webhook",
+                data=body,
+                headers={"X-TaskVox-Signature": self._sign(body)},
+                content_type="application/json",
+            )
+            self.assertEqual(res.status_code, 200)
+            db.session.refresh(r)
+            self.assertEqual(r.understood, val)
+
+        # Test transcript fallback when collected_fields.understood is missing
+        u_tr = User(
+            username="spoken_tr",
+            email="spoken_tr@example.com",
+            password_hash="test-hash",
+            status="approved",
+            call_consent=True,
+            phone="+15550008888",
+        )
+        db.session.add(u_tr)
+        db.session.flush()
+        r_tr = AnnouncementRecipient(
+            announcement_id=announcement.id,
+            user_id=u_tr.id,
+            status="initiated",
+            provider_call_id="call_tr_1",
+        )
+        db.session.add(r_tr)
+        db.session.commit()
+
+        body_tr = json.dumps({
+            "event": "call.completed",
+            "data": {
+                "call_id": "call_tr_1",
+                "transcript": [
+                    {"role": "agent", "text": "Did you understand this announcement?"},
+                    {"role": "user", "text": "Please explain again"},
+                ],
+            },
+        }).encode()
+        res_tr = self.client.post(
+            "/taskvox/webhook",
+            data=body_tr,
+            headers={"X-TaskVox-Signature": self._sign(body_tr)},
+            content_type="application/json",
+        )
+        self.assertEqual(res_tr.status_code, 200)
+        db.session.refresh(r_tr)
+        self.assertEqual(r_tr.understood, "Please explain again")
 
     @patch("app.requests.post")
     def test_started_false_saves_campaign_id_and_retry_reuses_it(self, mock_post):
